@@ -137,25 +137,7 @@ def createRandomDAGS(size):
 def initPopulation(size):
     global data, variables, population, networkscores, popSize, numVars
     popSize = size
-    DAGS = createRandomDAGS(popSize)
-    print("Initializing population (may take some time): ")
-    #pool = Pool() # Create a multiprocessing Pool
 
-    start_0 = time.time()
-
-    '''
-    genes = []
-    scores = []
-    for i, DAG in enumerate(DAGS):
-        scores.append(scoreNetwork(DAG,i))
-        genes.append(getGenotype(DAG))
-    for i in range(0,len(genes)):
-        saveGene(genes[i],scores[i])
-    '''
-
-    end_0 = time.time()
-
-    print("Time elapsed (sec): "+str(end_0-start_0))
 
 #
 # Main driver
@@ -171,12 +153,31 @@ WHY IS THE FIRST VARIABLE ALWAYS A PARENT??????
 if __name__ == "__main__":
     loadData("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
 
-    pop = int(input("Population? "))
-    initPopulation(pop)
+    popSize = int(input("Population? "))
 
+    DAGS = createRandomDAGS(popSize)
+    print("Initializing population (may take some time): ")
+    #pool = Pool(processes=int(popSize/10)) # Create a multiprocessing Pool
 
+    start_0 = time.time()
+
+    #'''
+    scores = []
+    for i, DAG in enumerate(DAGS):
+        scores.append(scoreNetwork(DAG,i))
+    #'''
+
+    end_0 = time.time()
+
+    print("Time elapsed (sec): "+str(end_0-start_0))
+
+    for i, DAG in enumerate(DAGS):
+        saveGene(getGenotype(DAG),scores[i])
+
+    '''
     for key, value in population.items():
         gene = key
         G = addLabels(getPhenotype(gene))
         print(G.edges())
         print(value)
+    '''
