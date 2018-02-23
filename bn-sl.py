@@ -75,41 +75,32 @@ def getPhenotype(genotype):
         splice -= 1
     return G
 
-def scoreGenotype(gene):
-    global networkscores
-    if gene in networkscores:
-        return networkscores[gene]
-    else:
-        return scorePhenotype(getPhenotype(gene))
-
-def scorePhenotype(network):
+def scoreNetwork(network, networkid=0):
     global data, networkscores
+    start = time.time()
     gene = getGenotype(network)
     if gene in networkscores:
-        return networkscores[gene]
+        score = networkscores[gene]
     else:
         DAG = addLabels(network)
         model = BayesianModel(list(DAG.edges()))
         estimator = BayesianEstimator(model, data)
         #estimator.get_parameters(prior_type='BDeu', equivalent_sample_size=ESS)
-        return BdeuScore(data, equivalent_sample_size=ESS).score(model)
-
-def saveGenotype(gene):
-    global population, networkscores
-    score = scoreGenotype(gene)
-    population[gene] = score
-    networkscores[gene] = score
-
-def savePhenotype(network):
-    start = time.time()
-    saveGenotype(getGenotype(network))
+        score = BdeuScore(data, equivalent_sample_size=ESS).score(model)
     end = time.time()
     print(
-        "Edges "+"{:3.0f}".format(len(list(network.edges())))+
-        ", Time "+"{:7.3f}".format(end-start)+
-        +"{:10.10f}".format(scorePhenotype(network))
+        "Network "+"{:3.0f}".format(networkid)+
+        ", Edges "+"{:3.0f}".format(len(list(DAG.edges())))+
+        ", Time "+"{:7.3f}".format(end-start)+" : "
+        +"{:10.10f}".format(score)
         #+str(score)
     )
+    return score
+
+def saveGene(gene,score):
+    global population, networkscores
+    population[gene] = score
+    networkscores[gene] = score
 
 def createRandomDAGS(size):
     global numVars
@@ -146,7 +137,25 @@ def createRandomDAGS(size):
 def initPopulation(size):
     global data, variables, population, networkscores, popSize, numVars
     popSize = size
+    DAGS = createRandomDAGS(popSize)
+    print("Initializing population (may take some time): ")
+    #pool = Pool() # Create a multiprocessing Pool
 
+    start_0 = time.time()
+
+    '''
+    genes = []
+    scores = []
+    for i, DAG in enumerate(DAGS):
+        scores.append(scoreNetwork(DAG,i))
+        genes.append(getGenotype(DAG))
+    for i in range(0,len(genes)):
+        saveGene(genes[i],scores[i])
+    '''
+
+    end_0 = time.time()
+
+    print("Time elapsed (sec): "+str(end_0-start_0))
 
 #
 # Main driver
@@ -163,34 +172,8 @@ if __name__ == "__main__":
     loadData("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
 
     pop = int(input("Population? "))
-    DAGS = createRandomDAGS(pop)
+    initPopulation(pop)
 
-    print("Initializing population (may take some time): ")
-    pool = Pool(processes=5) # Create a multiprocessing Pool
-
-    start_0 = time.time()
-    pool.map(savePhenotype, DAGS)
-    '''
-    i = 1
-    for DAG in DAGS:
-        start = time.time()
-        savePhenotype(DAG)
-        score = scorePhenotype(DAG)
-        end = time.time()
-        print(
-            "Network "+"{:3.0f}".format(i)+
-            ", Edges "+"{:3.0f}".format(len(list(DAG.edges())))+
-            ", Time "+"{:7.3f}".format(end-start)+
-            " (Tot = "+"{:8.3f}".format(end-start_0)+") : "
-            +"{:10.10f}".format(score)
-            #+str(score)
-        )
-        i += 1
-    '''
-
-    end_0 = time.time()
-
-    print("Time elapsed (sec): "+str(end_0-start_0))
 
     for key, value in population.items():
         gene = key
