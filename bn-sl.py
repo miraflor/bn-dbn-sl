@@ -15,31 +15,30 @@ import multiprocessing as mp
 
 from sklearn.metrics import mutual_info_score
 from pgmpy.models import BayesianModel
-from pgmpy.estimators import BayesianEstimator, BdeuScore
+from pgmpy.estimators import BayesianEstimator, BdeuScore, HillClimbSearch, BicScore
 #from pgmpy.estimators import K2Score, BicScore
 
+# Initial Values
 data = None
 mutual = {} # mutual information
 variables = []
 scoreDict = {}
-population = {}
-popSize = 0
-popX = pd.DataFrame(
+population = pd.DataFrame(
     np.empty(0, dtype=[
         ('Chromosome', 'str'),
         ('Fitness', 'float'),
     ])
 )
+popSize = 0
 
-def init(_data,_mutual,_variables,_scoreDict,_population,_popSize,_popX):
-    global data, mutual, variables, scoreDict, population, popX
+def init(_data,_mutual,_variables,_scoreDict,_population,_popSize):
+    global data, mutual, variables, scoreDict, population, popSize
     data = _data
     mutual = _mutual
     scoreDict = _scoreDict
     variables = _variables
     population = _population
     popSize = _popSize
-    popX = _popX
 
 def loadData(filename):
     global data, variables
@@ -51,7 +50,7 @@ def loadData(filename):
 
 # Solve the mutual information matrix
 def fillMutual():
-    global data, variables, mutual
+    global mutual
     for x in variables:
         for y in variables:
             _x = data[x].tolist()
@@ -64,7 +63,6 @@ def addLabels(network):
     return new_network
 
 def getAdjacencyMatrix(network):
-    global variables
     # This way of getting adjacency matrix does not respect
     # node order. We need to device a different one
     #return nx.adjacency_matrix(network).toarray()
@@ -100,13 +98,8 @@ def getPhenotype(genotype):
     start = 1
     #while slice<cSize:
     while splice>0:
-        #print("Splice: "+str(splice))
-        #print("Slice: "+str(slice))
-        #print("cSize:" +str(cSize))
-        #input()
         from_ = start-1
         edgeList = genotype[slice:slice+splice-1]
-        #print(edgeList)
         for i in range(0,len(edgeList)):
             edge = int(edgeList[i])
             if edge>=1:
@@ -123,19 +116,18 @@ def getPhenotype(genotype):
 def scoreNetwork(nw):
     network = nw[0]
     networkid = nw[1]
-    global data, scoreDict
     start = time.time()
     chromosome = getGenotype(network)
     labeded_network = addLabels(network)
     if chromosome in scoreDict:
         score = scoreDict[chromosome]
-        print("Already scored")
     else:
         model = BayesianModel(list(labeded_network.edges()))
         estimator = BayesianEstimator(model, data)
         #estimator.get_parameters(prior_type='BDeu', equivalent_sample_size=ESS)
         score = BdeuScore(data, equivalent_sample_size=ESS).score(model)
     end = time.time()
+    '''
     print(
         "PID "+"{:7.0f}".format(os.getpid())+
         ", Network "+"{:3.0f}".format(networkid)+
@@ -144,18 +136,18 @@ def scoreNetwork(nw):
         +"{:10.10f}".format(score)
         #+str(score)
     )
+    '''
     return score
 
 def scoreNetworks(networks):
-    global data, mutual, variables, scoreDict, popX, popSize
-    start_0 = time.time()
+    #global data, mutual, variables, scoreDict, population, popSize
     networks_ = []
     for i, network in enumerate(networks):
         networks_.append((network,i))
     pool = mp.Pool(
         processes=mp.cpu_count()-3, # uses 5 codes
         initializer=init,
-        initargs=(data, mutual, variables, scoreDict, popX, popSize)
+        initargs=(data, mutual, variables, scoreDict, population, popSize)
     )
     scores = pool.map(scoreNetwork,networks_)
     pool.close()
@@ -165,14 +157,12 @@ def scoreNetworks(networks):
     for i, network in enumerate(networks):
         scores.append(scoreNetwork((network,i)))
     '''
-    end_0 = time.time()
-    print("Time elapsed (sec): "+str(end_0-start_0))
     return scores
 
 def saveGenotype(chromosome,score):
-    global popX, scoreDict
+    global population, scoreDict
     scoreDict[chromosome] = score
-    popX.loc[len(popX)] = [chromosome,score]
+    population.loc[len(population)] = [chromosome,score]
 
 def createRandomDAGS(size,numNodes):
     adjacencies = []
@@ -210,15 +200,12 @@ def scoreAndSave(networks):
         saveGenotype(getGenotype(DAG),scores[i])
 
 def initPopulation():
-    global variables, popSize
     numNodes = len(variables)
-    print("Initializing population (may take some time): ")
     DAGS = createRandomDAGS(popSize,numNodes)
     scoreAndSave(DAGS)
 
 def getFitnessStats():
-    global popX
-    values = popX['Fitness'].tolist()
+    values = population['Fitness'].tolist()
     return {
         "Mean" : np.mean(values),
         "Standard Deviation" : np.std(values),
@@ -227,13 +214,12 @@ def getFitnessStats():
     }
 
 def diversity():
-    global popX
-    encodings = popX['Chromosomes'].tolist()
+    encodings = population['Chromosome'].tolist()
     diversity = 0.0
     k = 0.0
     length = len(encodings[0])
-    for i in range(0,len(popX)):
-        for j in range(i+1,len(popX)):
+    for i in range(0,len(population)):
+        for j in range(i+1,len(population)):
             ld = editDistance(encodings[i], encodings[j])
             diversity += ((length-ld)/length)
             k+=1
@@ -257,8 +243,8 @@ def editDistance(s1, s2):
 
 def onePointCrossOver(parent1, parent2):
     children = ["",""]
-    crossoverPt = r.randint(0, len(parent1)-1)
-    for i in range(0,len(parent1)-1):
+    crossoverPt = r.randint(0, len(parent1))
+    for i in range(0,len(parent1)):
         if i<crossoverPt:
             children[0] += parent1[i]
             children[1] += parent2[i]
@@ -306,42 +292,72 @@ def repairGenotype(chromosome):
     return getGenotype(network)
 
 def getBestGenotype():
-    global population
-    return [k for k,v in population.items() if v == max(population.values())]
+    population.sort_values('Fitness', ascending=False, inplace=True)
+    return population.loc[0][0]
+
+def getBestNGenotypes(n):
+    population.sort_values('Fitness', ascending=False, inplace=True)
+    nbest = []
+    for i in range(0,n):
+        nbest.append(population.loc[i][0])
+    return nbest
 
 def getWorstGenotype():
-    global population
-    return [k for k,v in population.items() if v == min(population.values())]
+    population.sort_values('Fitness', ascending=False, inplace=True)
+    return population.loc[-1][0]
 
 def trimPopulation():
     global population
-    while len(population)>popSize:
-        worst = getWorstGenotype()
-        del population[worst]
+    psize = len(population)
+    for i in range(0,psize):
+        if isEmpty(population.loc[i][0]):
+            population = population.drop(i)
+    population.sort_values('Fitness', ascending=False, inplace=True)
+    population = population.reset_index(drop=True)
+    population = population.head(popSize)
+
+
+def isEmpty(chromosome):
+    for c in chromosome:
+        if c=='1':
+            return False
+    return True
 
 def runEvolution(mutationRate, iterations):
-    global population, popEx
+    global population
 
+    print("Initializing population (may take some time): ")
+    start_0 = time.time()
     initPopulation()
+    end_0 = time.time()
+    #print("Best chromosome: ")
+    #print(getBestGenotype())
+    fstats = getFitnessStats()
+    for key, value in fstats.items():
+        print(key+" : "+str(value))
+    #print("Diversity : "+str(diversity()))
+    print("Time elapsed (sec): "+str(end_0-start_0))
+    #print("Best chromosome: ")
+    #print(getBestGenotype())
+    print("Phenotype of the best chromosome: ")
+    bestNetwork = getPhenotype(getBestGenotype())
+    print(list(bestNetwork.edges()))
 
     for i in range(0,iterations):
-        print("Iteration "+str(i)+" (n="+str(len(popX))+")")
-        if i>0:
-            print("Best chromosome(s): ")
-            print(getBestGenotype())
-        fstats = getFitnessStats()
-        for key, value in fstats.items():
-            print(key+" : "+str(value))
-        print("Diversity : "+str(diversity()))
+        start_0 = time.time()
+        print("------------")
+        print("Iteration "+str(i)+" (n="+str(len(population))+")")
 
         # Select parents from the population.
         parents = []
-        e = enumerate(sorted(population, key=population.get, reverse=True), 1)
-        ranks = {key: rank for rank, key in e}
-        for chromosome, score in population.items():
-            if r.random()>2*ranks[chromosome]/(popSize*(popSize+1)):
-                parents.append(chromosome)
-        print(str(len(parents))+" parents selected")
+        population.sort_values('Fitness', ascending=False, inplace=True)
+        rank = 0
+        while rank<len(population):
+            if r.random()>2*(rank+1)/(popSize*(popSize+1)):
+                #print("Rank is "+str(rank))
+                #print(population.loc[rank].tolist())
+                parents.append(population.loc[rank].tolist()[0])
+            rank += 1
 
         # Produce children from the selected parents.
         children = []
@@ -351,7 +367,6 @@ def runEvolution(mutationRate, iterations):
             parent2 = parents[couplesNum-j]
             offspring = onePointCrossOver(parent1,parent2)
             children.extend(offspring)
-        print(str(len(children))+" children produced")
 
         # Mutate the children, and add to population
         mutantNetworks = []
@@ -360,23 +375,29 @@ def runEvolution(mutationRate, iterations):
             repairedChromosome = repairGenotype(mutantChromosome)
             mutantNetwork = getPhenotype(repairedChromosome)
             mutantNetworks.append(mutantNetwork)
-        print("Scoring and saving "+str(len(mutantNetworks))+" mutant children")
         scoreAndSave(mutantNetworks)
 
         # Reduce the extended population
         trimPopulation()
 
+        end_0 = time.time()
+        #print("Best chromosome(s): ")
+        #print(getBestGenotype())
+        fstats = getFitnessStats()
+        for key, value in fstats.items():
+            print(key+" : "+str(value))
+        #print("Diversity : "+str(diversity()))
+        print("Time elapsed (sec): "+str(end_0-start_0))
+        #print("Best chromosome: ")
+        #print(getBestGenotype())
+        print("Phenotype of the best chromosome: ")
+        #bestNetwork = getPhenotype(getBestGenotype())
+        #print(list(bestNetwork.edges()))
+        nbest = getBestNGenotypes(10)
+        for chromosome in nbest:
+            bestNetwork = getPhenotype(chromosome)
+            print(list(bestNetwork.edges()))
 
-    '''
-    bestChromosome = population[0].encoding
-    BayesianNetwork bestBN = new BayesianNetwork(data)
-    repairedBestChromosome = bestBN.buildProperBN(bestChromosome)
-    bestBN.listEdges()
-    print("Original best chromosome: "+bestChromosome)
-    print("Repaired best chromosome: "+repairedBestChromosome)
-    print(bestBN.graphWillCycle(bestChromosome))
-    print(bestBN.graphWillCycle(repairedBestChromosome))
-    '''
 
 #
 # Main driver
@@ -384,12 +405,75 @@ def runEvolution(mutationRate, iterations):
 
 
 if __name__ == "__main__":
-    loadData("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
+    #loadData("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
+    #loadData("coral_bn_small.csv")
+    #loadData("coral_bn.csv")
+    #loadData("econ_2.csv")
+    #loadData("econ_.csv")
+    #loadData("data_bn.csv")
+    #'''
+    data = pd.DataFrame(np.random.randint(0, 2, size=(100, 3)), columns=list('ABC'))
+    data['D'] = data['A']
+    data['E'] = data['B']
+    print(data)
+    input()
+
+    print("Bdeu")
+    est = HillClimbSearch(data, scoring_method=BdeuScore(data,equivalent_sample_size=10))
+    best_model = est.estimate()
+
+    #print(sorted(best_model.nodes()))
+    print(sorted(best_model.edges()))
+
+    print("Bic")
+    est = HillClimbSearch(data, scoring_method=BicScore(data))
+    best_model = est.estimate()
+
+    #print(sorted(best_model.nodes()))
+    print(sorted(best_model.edges()))
+
+    print("K2")
+    est = HillClimbSearch(data)
+    best_model = est.estimate()
+
+    #print(sorted(best_model.nodes()))
+    print(sorted(best_model.edges()))
+
+
+    #A->D, D->E, B->F, B->G
+
+    randata = pd.DataFrame(np.random.randint(0, 2, size=(50, 5)), columns=list('ABCDE'))
+    data = data.append(randata,ignore_index=True)
+    # Shuffle
+    data = data.sample(frac=1).reset_index(drop=True)
+    print(data)
+    input()
+
+    variables = data.columns.values.tolist()
+    print("Data loaded with variables: ")
+    print(variables)
+    fillMutual()
+    #'''
+
+
+    print("Bdeu")
+    est = HillClimbSearch(data, scoring_method=BdeuScore(data,equivalent_sample_size=10))
+    best_model = est.estimate()
+    print(sorted(best_model.edges()))
+    input()
+
+
     popSize = int(input("Population? "))
+    iterations = int(input("Iteration? "))
     mutationRate = 0.05
-    iterations = 100
 
     runEvolution(mutationRate, iterations)
+
+    #print("Overall best chromosome: ")
+    #print(getBestGenotype())
+    print("Phenotype of the overall best chromosome: ")
+    bestNetwork = getPhenotype(getBestGenotype())
+    print(list(bestNetwork.edges()))
 
     '''
     initPopulation()
@@ -398,10 +482,4 @@ if __name__ == "__main__":
         print(key+" : "+str(value))
 
     print("Diversity : "+str(diversity()))
-    '''
-    '''
-    for chromosome, score in population.items():
-        G = getPhenotype(chromosome)
-        print(G.edges())
-        print(score)
     '''
