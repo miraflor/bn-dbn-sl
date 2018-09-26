@@ -187,7 +187,8 @@ def random_dag(nodes, subset=None, edge_prob=None):
             edge_prob = random.random() # Probability of edge creation
         g = nx.fast_gnp_random_graph(len(subset),edge_prob,directed=True)
         dag = nx.DiGraph([(u,v,{'weight':1}) for (u,v) in g.edges() if u<v])
-        if nx.is_directed_acyclic_graph(dag) and len(dag.edges())>0:
+        #if nx.is_directed_acyclic_graph(dag) and len(dag.edges())>0:
+        if nx.is_directed_acyclic_graph(dag):
             rlabels = list(range(0,len(subset)))
             # Ensure numbering is randomized to remove bias due to order of nodes
             random.shuffle(rlabels)
@@ -625,7 +626,7 @@ if __name__ == "__main__":
     final_best_ind = creator.Individual(imp_best_ind)
     final_best_ind.fitness.values = [toolbox.evaluate(final_best_ind)]
     print("Improved Best individual is %s, %s" % (''.join(str(x) for x in final_best_ind), final_best_ind.fitness.values))
-    
+
     best_network = decode(best_ind,list(scoring_method.state_names))
     pprint(list(best_network.edges()))
 

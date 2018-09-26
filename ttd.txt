@@ -1,7 +1,0 @@
-thesis to do:
-
-1. random boolean circuit - data generator
-2. format for dynamic data
-3. genome format for dynamic bayesian network
-  - idea: network at time t, transition edges for time t-1
-4. dynamic random boolean circuit - data generator
