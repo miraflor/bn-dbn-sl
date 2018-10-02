@@ -628,7 +628,8 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
     print("Best individual is %s, %s" % (''.join(str(x) for x in best_ind), best_ind.fitness.values))
     best_network = decode(best_ind,list(scoring_method.state_names))
 
-    if type(list(best_network.nodes())[0]) is not tuple:
+    first_node = list(best_network.nodes())[0]
+    if type(first_node) is not tuple and '_' not in first_node:
         print("Improving best individual")
         imp_best_ind = toolbox.improve(list(best_ind))
         final_best_ind = creator.Individual(imp_best_ind)
@@ -724,6 +725,7 @@ if __name__ == "__main__":
 
     best_network = unroll(initial,transition,2)
     print(list(best_network.nodes()))
+    pprint(list(best_network.edges()))
 
     '''
     distance = nx.graph_edit_distance(rand_dag, best_network)
