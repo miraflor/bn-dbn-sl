@@ -5,7 +5,7 @@ Created on Mon Feb 12 14:00:44 2018
 @author: root
 """
 
-import time, random, math, re, os, sys
+import time, random, math, re, os, sys, itertools
 import numpy as np, pandas as pd
 import networkx as nx, pgmpy
 import multiprocessing as mp
@@ -21,7 +21,7 @@ from pprint import pprint
 
 # CPU cores to use
 cores = mp.cpu_count()-2 # uses 5 cores
-#cores = 1
+cores = 1
 
 # Initial Values
 scoring_method = None
@@ -59,7 +59,6 @@ def add_labels(network, nodes):
     Parameters
     ----------
     network: An nx.DiGraph() object with just integer labels.
-
     nodes: list of nodes for the DAGs
 
     Returns
@@ -205,7 +204,10 @@ def random_dag(nodes, subset=None, edge_prob=None):
             return dag
 
 def random_code(nodes):
-    return encode(random_dag(nodes=nodes),nodes)
+    if type(nodes[0]) is tuple:
+        return encode(random_2dag(nodes=nodes),nodes)
+    else:
+        return encode(random_dag(nodes=nodes),nodes)
 
 def random_codes(n):
     nodes = list(scoring_method.state_names)
@@ -245,6 +247,16 @@ def random_codes_mp(n):
 
 def repair_code(code,nodes):
     network = decode(code,nodes)
+    # Check if network is actually dynamic
+    if '_' in nodes[0]:
+        # Remove all edges from present to past, past to past
+        edges = list(network.edges())
+        for edge in edges:
+            # Retuple each edge
+            t_edge = [(node.split('_')[0],int(node.split('_')[1])) for node in edge]
+            if t_edge[0][1]>t_edge[1][1] or (t_edge[0][1]==0 and t_edge[1][1]==0):
+                network.remove_edge(edge[0],edge[1])
+    # Ensure DAG
     sorted_mutual = sorted(mutual.items(), key=lambda x:x[1])
     for mi in sorted_mutual:
         if nx.is_directed_acyclic_graph(network):
@@ -258,9 +270,8 @@ def repair_code(code,nodes):
             if not nx.is_directed_acyclic_graph(network):
                 network.remove_edge(edge[1],edge[0])
             #'''
-    new_code = list(encode(network,nodes))
-    #code[:] = new_code
-    return new_code
+    #code[:] = list(encode(network,nodes))
+    return list(encode(network,nodes))
 
 def improve_code(code,nodes):
     network = decode(code,nodes)
@@ -273,13 +284,13 @@ def improve_code(code,nodes):
     #code[:] = new_code
     return new_code
 
-def rand_w(network):
+def random_binary_weights(network):
     categ = [-1,1]
     for edge in network.edges():
         network[edge[0]][edge[1]]['weight'] = random.choice(categ)
     #return network
 
-def create_rand_data(network,row_num,cols=None,noise=0.5):
+def random_data(network,row_num,cols=None,noise=0.5):
     noise_rows = int(noise*row_num)
     non_noise_rows = row_num-noise_rows
     if cols is None:
@@ -298,7 +309,129 @@ def create_rand_data(network,row_num,cols=None,noise=0.5):
     data = data.sample(frac=1).reset_index(drop=True) # Shuffle data
     return data
 
-def setup_deap():
+'''
+
+Dynamic functions
+
+'''
+
+def increment(dag):
+    mapping = {(node[0],node[1]):(node[0],node[1]+1) for node in dag.nodes()}
+    return nx.relabel_nodes(dag,mapping)
+
+def random_2dag(nodes, subset=None, edge_prob=None):
+    if subset is None:
+        subset = nodes
+    if edge_prob == None:
+        edge_prob = random.random() # Probability of edge creation
+    nodes0, nodes1 = [], []
+    for node in nodes:
+        nodes0.append((node,0))
+        nodes1.append((node,1))
+    dag0 = nx.DiGraph()
+    dag0.add_nodes_from(nodes0)
+    dag1 = random_dag(nodes=nodes1,edge_prob=edge_prob)
+    dag_new = nx.compose(dag0,dag1)
+    for element in itertools.product(nodes0,nodes1):
+        if random.random()<edge_prob:
+            dag_new.add_edge(element[0],element[1])
+    random_binary_weights(dag_new)
+    return dag_new
+
+def unroll(init_network,trans_network,T):
+    u_network = nx.DiGraph()
+    # Load initial network, with index 0
+    for node in init_network.nodes():
+        u_network.add_node((node,0))
+    for edge in init_network.edges():
+        fro = (edge[0],0)
+        to = (edge[1],0)
+        u_network.add_edge(fro, to, weight=init_network[edge[0]][edge[1]]['weight'])
+    # Grow the network across time
+    slider_network = trans_network.copy()
+    for t in range(1,T):
+        for node in slider_network.nodes():
+            u_network.add_node(node)
+        for edge in slider_network.edges():
+            u_network.add_edge(edge[0], edge[1], weight=slider_network[edge[0]][edge[1]]['weight'])
+        slider_network = increment(slider_network)
+    return u_network
+
+def dynamic_random_data(init_network,trans_network,obs,T,cols=None,error_prob=0.5):
+    # Create random dynamic data
+    time_series = list(range(0,T))
+    obs_series = list(range(0,obs))
+    obs_over_time = np.array(list(itertools.product(time_series,obs_series)))
+    vars_data = np.random.randint(0, 2, size=(T*obs, len(cols)))
+    data = pd.DataFrame(np.concatenate((obs_over_time,vars_data),axis=1), columns=['time','obs']+cols)
+    data = data.sort_values(by=['time','obs']).reset_index(drop=True)
+    # Topological sort on edges of unrolled network to ensure that the flow of values are valid
+    dynamic_network = unroll(init_network,trans_network,T)
+    edges = list(nx.topological_sort(nx.line_graph(dynamic_network)))
+    for edge in edges:
+        for i in range(0,obs):
+            if random.random()>error_prob:
+                rel = dynamic_network[edge[0]][edge[1]]['weight']
+                # time_0 = edge[0][1], time_1 = edge[1][1], obs = i
+                obs_ind = data.loc[data['obs']==i]
+                row_t_0 = obs_ind.loc[obs_ind['time']==edge[0][1]].index[0]
+                row_t_1 = obs_ind.loc[obs_ind['time']==edge[1][1]].index[0]
+                if rel==1:
+                    data.ix[row_t_1,edge[1][0]] = data.ix[row_t_0,edge[0][0]]
+                elif rel==-1:
+                    data.ix[row_t_1,edge[1][0]] = 1-data.ix[row_t_0,edge[0][0]]
+    return data
+
+def wide_data(dynamic_data,T):
+    obs = dynamic_data['obs'].max()+1
+    cols = list(dynamic_data.columns.values)[2:]
+    for t in range(0,T):
+        for col in cols:
+            if t>0:
+                dynamic_data[(col,t)] = dynamic_data[(col,t-1)].shift(-obs).fillna(-1).astype(int)
+            else:
+                dynamic_data[(col,t)] = dynamic_data[col]
+        if t>0:
+            dynamic_data.drop(dynamic_data.tail(obs).index,inplace=True)
+    dynamic_data.drop(cols, axis=1, inplace=True)
+    return dynamic_data
+
+def detuple_map(obj):
+    return {(var[0],var[1]):var[0]+'_'+str(var[1]) for var in list(obj)}
+
+def retuple_map(obj):
+    return {var:(var.split('_')[0],int(var.split('_')[1])) for var in list(obj)}
+
+'''
+
+Other functions
+
+'''
+
+def report_model(best_model,rand_dag):
+    '''
+    pos = nx.spectral_layout(best_model)
+    #pos = nx.drawing.nx_agraph.graphviz_layout(best_model)
+    nx.draw(best_model, pos, with_labels=True, arrows=True)
+    plt.show()
+    '''
+    print(sorted(best_model.nodes()))
+    pprint(sorted(best_model.edges()))
+    print("Best Genotype : "+''.join(str(x) for x in encode(best_model,nodes=sorted(best_model.nodes()))))
+    score = BdeuScore(data, equivalent_sample_size=ESS).score(best_model)
+    print("Bdeu Score : "+str(score))
+    score = BicScore(data).score(best_model)
+    print("Bic Score : "+str(score))
+    score = K2Score(data).score(best_model)
+    print("K2 Score : "+str(score))
+    '''
+    r = rand_dag.copy()
+    r.remove_nodes_from(list(nx.isolates(r)))
+    distance = nx.graph_edit_distance(r, best_model)
+    print("Edit distance : "+str(distance))
+    '''
+
+def genetic_algorithm(pop_size=10000,max_iter=1000):
 
     creator.create("FitnessMax", base.Fitness, weights=(1.0,))
     creator.create("Individual", list, fitness=creator.FitnessMax)
@@ -335,144 +468,6 @@ def setup_deap():
     stats.register("min", np.min)
     stats.register("max", np.max)
 
-    return creator, toolbox, stats
-
-
-def report_model(best_model,rand_dag):
-    '''
-    pos = nx.spectral_layout(best_model)
-    #pos = nx.drawing.nx_agraph.graphviz_layout(best_model)
-    nx.draw(best_model, pos, with_labels=True, arrows=True)
-    plt.show()
-    '''
-    print(sorted(best_model.nodes()))
-    pprint(sorted(best_model.edges()))
-    print("Best Genotype : "+''.join(str(x) for x in encode(best_model,nodes=sorted(best_model.nodes()))))
-    score = BdeuScore(data, equivalent_sample_size=ESS).score(best_model)
-    print("Bdeu Score : "+str(score))
-    score = BicScore(data).score(best_model)
-    print("Bic Score : "+str(score))
-    score = K2Score(data).score(best_model)
-    print("K2 Score : "+str(score))
-    '''
-    r = rand_dag.copy()
-    r.remove_nodes_from(list(nx.isolates(r)))
-    distance = nx.graph_edit_distance(r, best_model)
-    print("Edit distance : "+str(distance))
-    '''
-
-#
-# Main driver
-#
-
-
-if __name__ == "__main__":
-    random.seed(916)
-
-    #load_data("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
-    #load_data("coral_bn_small.csv")
-    #load_data("coral_bn.csv")
-    #load_data("econ_2.csv")
-    #load_data("econ_.csv")
-    #load_data("data_bn.csv")
-    #'''
-
-    '''
-    data = pd.DataFrame(np.random.randint(0, 2, size=(1000, 12)), columns=list('ABCDEFGHIJKL'))
-    data['D'] = data['A']
-    data['E'] = data['B']
-    data['F'] = 1 - data['D']
-    data['G'] = 1 - data['B']
-    data['H'] = 1 - data['G']
-    #data['I'] = data['D']
-    #data['J'] = data['E']
-    #data['K'] = data['G']
-    #data['L'] = 1-data['J']
-
-    randata = pd.DataFrame(np.random.randint(0, 2, size=(100, 12)), columns=list('ABCDEFGHIJKL'))
-    data = data.append(randata,ignore_index=True)
-    data = data.sample(frac=1).reset_index(drop=True) # Shuffle data
-    '''
-
-    # data = pd.read_csv(filename)
-
-    cols = list('ABCDEFGHIJKL')
-    rels = list('ABCDEF')
-    rand_dag = random_dag(nodes=cols,subset=rels)
-    pprint(sorted(list(rand_dag.edges())))
-    rand_w(rand_dag)
-    for e in sorted(rand_dag.edges()):
-        print("("+e[0]+", "+e[1]+") :"+str(rand_dag.get_edge_data(e[0],e[1])))
-    data = create_rand_data(rand_dag,1000,cols,0.01)
-
-    ESS = 10 # equivalent sample size
-    method = BdeuScore(data,equivalent_sample_size=ESS)
-    #method = BicScore(data)
-    #method = K2Score(data)
-    set_scoring_method(method)
-
-    #print(data)
-    #'''
-    start = time.time()
-    print("Bdeu - HillClimbSearch")
-    est = HillClimbSearch(data, scoring_method=BdeuScore(data,equivalent_sample_size=ESS))
-    best_model = est.estimate()
-    report_model(best_model,rand_dag)
-    end = time.time()
-    print("Time: "+"{:7.3f}".format(end-start))
-    print()
-
-    start = time.time()
-    print("Bic - HillClimbSearch")
-    est = HillClimbSearch(data, scoring_method=BicScore(data))
-    best_model = est.estimate()
-    report_model(best_model,rand_dag)
-    end = time.time()
-    print("Time: "+"{:7.3f}".format(end-start))
-    print()
-
-    start = time.time()
-    print("K2 - HillClimbSearch")
-    est = HillClimbSearch(data)
-    best_model = est.estimate()
-    report_model(best_model,rand_dag)
-    end = time.time()
-    print("Time: "+"{:7.3f}".format(end-start))
-    print()
-
-    start = time.time()
-    print("ConstraintBasedEstimator")
-    est = ConstraintBasedEstimator(data)
-    best_model = est.estimate()
-    report_model(best_model,rand_dag)
-    end = time.time()
-    print("Time: "+"{:7.3f}".format(end-start))
-    print()
-
-
-    start = time.time()
-    print("Own Model")
-    best_model = BayesianModel()
-    best_model.add_nodes_from(sorted(rand_dag.nodes()))
-    best_model.add_edges_from(sorted(rand_dag.edges()))
-    report_model(best_model,rand_dag)
-    end = time.time()
-    print("Time: "+"{:7.3f}".format(end-start))
-    print()
-
-    #print("ExhaustiveSearch")
-    #print(sorted(best_model.nodes()))
-    #print(sorted(best_model.edges()))
-    #est = ExhaustiveSearch(data)
-    #best_model = est.estimate()
-    #print(''.join(str(x) for x in encode(best_model)))
-
-    #'''
-    pop_size = int(input("Population? "))
-    iterations = int(input("Iteration? "))
-
-    creator, toolbox, stats = setup_deap()
-
     #CXPB, MUTPB = 0.5, 0.2
     CXPB, MUTPB = 0.5, 1
 
@@ -483,8 +478,11 @@ if __name__ == "__main__":
 
     # No direct creation because of error with pool
     codes = random_codes_mp(pop_size)
-    end = time.time()
-    print("Time: "+"{:7.3f}".format(end-start))
+
+    # Repair random codes if necessary
+    codes = toolbox.map(toolbox.repair, codes)
+
+    print("Time: "+"{:7.3f}".format(time.time()-start))
 
     print("Initial population generated.")
 
@@ -498,28 +496,29 @@ if __name__ == "__main__":
     # Evaluate the entire population
     print("Evaluating initial population...")
     fitnesses = list(toolbox.map(toolbox.evaluate, codes))
-    pop = list(map(creator.Individual, codes))
-    for ind, fit in zip(pop, fitnesses):
+    population = list(map(creator.Individual, codes))
+    for ind, fit in zip(population, fitnesses):
         ind.fitness.values = [fit]
 
-    print("  Evaluated %i individuals" % len(pop))
-    end = time.time()
-    print("Time: "+"{:7.3f}".format(end-start))
+    print("  Evaluated %i individuals" % len(population))
+    print("Time: "+"{:7.3f}".format(time.time()-start))
 
     # Extracting all the fitnesses of
-    fits = [ind.fitness.values[0] for ind in pop]
+    fits = [ind.fitness.values[0] for ind in population]
 
     # Variable keeping track of the number of generations
     g = 0
 
+    record = []
+
     # Begin the evolution
-    while g < iterations:
-        # A new generation
-        g = g + 1
+    while g < max_iter:
+
+        # Report generation
         print("-- Generation %i --" % g)
 
         # Select the next generation individuals
-        offspring = toolbox.select(pop, len(pop))
+        offspring = toolbox.select(population, len(population))
 
         # Clone the selected individuals
         offspring = list(map(toolbox.clone, offspring))
@@ -529,23 +528,17 @@ if __name__ == "__main__":
             # cross two individuals with probability CXPB
             if random.random() < CXPB:
                 toolbox.mate(child1, child2)
-                # fitness values of the children
-                # must be recalculated later
+                # Fitness values of the children must be recalculated later
                 del child1.fitness.values
                 del child2.fitness.values
-
         print("Children produced.")
 
         # Mutate the offspring, Repair if necessary
         for child in offspring:
-            # mutate an individual with probability MUTPB
+            # Mutate an individual with probability MUTPB
             if random.random() < MUTPB:
                 toolbox.mutate(list(child))
                 del child.fitness.values
-            # repair if necessary
-            #toolbox.repair(child)
-            #toolbox.improve(child)
-
         print("Children mutated.")
 
         # Create a list of mutated offsprings, which can be handled by pool
@@ -562,6 +555,7 @@ if __name__ == "__main__":
         print("Repaired children improved.")
         '''
 
+        # Map repaired/improved code to old code for revising population
         ind_mapping = {}
         for ind, n_ind in zip(invalid_list,n_invalid_list):
             str_ind = ''.join(str(e) for e in ind)
@@ -579,56 +573,147 @@ if __name__ == "__main__":
 
         '''
         # The population is entirely replaced by the offspring
-        pop[:] = offspring
+        population[:] = offspring
         '''
-        pop += offspring
+
+        # Add offspring to population
+        population += offspring
 
         '''
         # Clone n best from population as elite to be impoved through hill climbing
         n_ = 5
-        elite = [list(ind) for ind in tools.selBest(pop, n_)]
+        elite = [list(ind) for ind in tools.selBest(population, n_)]
         imp_elite = toolbox.map(toolbox.improve, elite)
         fitness_elite = toolbox.map(toolbox.evaluate, imp_elite)
         final_elite = list(map(creator.Individual, imp_elite))
         for ind, fit in zip(final_elite, fitness_elite):
             ind.fitness.values = [fit]
-        pop += final_elite
+        population += final_elite
         print("Elite selected and improved.")
         '''
 
         # Trim population
-        pop = tools.selBest(pop, pop_size)
+        population = tools.selBest(population, pop_size)
 
-        best_ind = tools.selBest(pop, 1)[0]
+        best_ind = tools.selBest(population, 1)[0]
         str_ind = ''.join(str(x) for x in best_ind)
         print("Best individual is %s, %s" % (str_ind, best_ind.fitness.values))
-        best_network = decode(best_ind,list(scoring_method.state_names))
-        pprint(list(best_network.edges()))
+        #best_network = decode(best_ind,list(scoring_method.state_names))
+        #pprint(list(best_network.edges()))
 
         # Gather all the fitnesses in one list and print the stats
-        fits = [ind.fitness.values[0] for ind in pop]
-        record = stats.compile(pop)
-        print(record)
+        fits = [ind.fitness.values[0] for ind in population]
+        record.append(stats.compile(population))
+        print(record[-1])
 
-        #distance = nx.graph_edit_distance(rand_dag, best_network)
-        #print("Edit distance : "+str(distance))
+        # Test if statistics are still changing; if not, break
+        if len(record)>1:
+            delta = {key: record[-2][key] - record[-1].get(key, 0) for key in record[-2].keys()}
+            if all(value<1e-8 for value in delta.values()):
+                break
 
-        end = time.time()
-        print("Time: "+"{:7.3f}".format(end-start))
+        print("Time: "+"{:7.3f}".format(time.time()-start))
+        g += 1 # Next generation
+
 
     print("-- End of (successful) evolution --")
 
-    best_ind = tools.selBest(pop, 1)[0]
+    best_ind = tools.selBest(population, 1)[0]
     print("Best individual is %s, %s" % (''.join(str(x) for x in best_ind), best_ind.fitness.values))
-
-    print("Improving best individual")
-    imp_best_ind = toolbox.improve(list(best_ind))
-    final_best_ind = creator.Individual(imp_best_ind)
-    final_best_ind.fitness.values = [toolbox.evaluate(final_best_ind)]
-    print("Improved Best individual is %s, %s" % (''.join(str(x) for x in final_best_ind), final_best_ind.fitness.values))
-
     best_network = decode(best_ind,list(scoring_method.state_names))
+    best_network = nx.relabel_nodes(best_network, retuple_map(best_network))
     pprint(list(best_network.edges()))
+
+    if type(best_network.nodes()[0]) is not tuple:
+        print("Improving best individual")
+        imp_best_ind = toolbox.improve(list(best_ind))
+        final_best_ind = creator.Individual(imp_best_ind)
+        final_best_ind.fitness.values = [toolbox.evaluate(final_best_ind)]
+
+        print("Improved Best individual is %s, %s" % (''.join(str(x) for x in final_best_ind), final_best_ind.fitness.values))
+        best_network = decode(final_best_ind,list(scoring_method.state_names))
+        best_network = nx.relabel_nodes(best_network, retuple_map(best_network))
+        pprint(list(best_network.edges()))
+
+    print("Time: "+"{:7.3f}".format(time.time()-start))
+    return best_network
+
+
+
+#
+# Main driver
+#
+
+if __name__ == "__main__":
+    random.seed(916)
+
+    #load_data("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
+    #load_data("coral_bn_small.csv")
+    #load_data("coral_bn.csv")
+    #load_data("econ_2.csv")
+    #load_data("econ_.csv")
+    #load_data("data_bn.csv")
+    #'''
+
+    # data = pd.read_csv(filename)
+
+    nodes = list('ABCD')
+    periods = [0,1]
+    nodes_dynamic = list(itertools.product(nodes,periods))
+    prob = 0.5
+
+    g1 = random_dag(nodes=nodes,edge_prob=prob)
+    pprint(list(g1.nodes()))
+    for e in sorted(g1.edges()):
+        print("("+e[0]+", "+e[1]+") : "+str(g1.get_edge_data(e[0],e[1])))
+    nx.draw_networkx(g1)
+    plt.show()
+
+    data = random_data(g1,1000,nodes,0.01)
+    print(data)
+
+    g2 = random_2dag(nodes=nodes,edge_prob=prob)
+    pprint(list(g2.nodes()))
+    for e in sorted(g2.edges()):
+        print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]))
+        print(str(g2.get_edge_data(e[0],e[1])))
+    print()
+    nx.draw_networkx(g2)
+    plt.show()
+
+    g3 = unroll(g1,g2,5)
+    pprint(list(g3.nodes()))
+    for e in list(nx.topological_sort(nx.line_graph(g3))):
+        print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]))
+        print(str(g3.get_edge_data(e[0],e[1])))
+    print()
+    nx.draw_networkx(g3)
+    plt.show()
+
+    enc = encode(g3,list(g3.nodes()))
+    dec = decode(enc,list(g3.nodes()))
+    #print(enc)
+    pprint(list(unroll(g1,g2,2).edges()))
+
+    d_data = dynamic_random_data(g1,g2,5,7,nodes,0.1)
+    d_data = wide_data(d_data,2)
+    d_data = d_data.drop(['time','obs'], 1)
+    d_data = d_data.rename(columns=detuple_map(d_data))
+
+    ESS = 10 # equivalent sample size
+    #method = BdeuScore(data,equivalent_sample_size=ESS)
+    #method = BicScore(data)
+    #method = K2Score(data)
+    method = BdeuScore(d_data,equivalent_sample_size=ESS)
+    #method = BicScore(d_data)
+    #method = K2Score(d_data)
+
+    set_scoring_method(method)
+
+    size = int(input("Population? "))
+
+    best_network = genetic_algorithm(pop_size=size)
+    print(list(best_network.nodes()))
 
     '''
     distance = nx.graph_edit_distance(rand_dag, best_network)
@@ -638,7 +723,8 @@ if __name__ == "__main__":
     model = BayesianModel()
     model.add_nodes_from(sorted(best_network.nodes()))
     model.add_edges_from(sorted(best_network.edges()))
-    estimator = BayesianEstimator(model, data)
+    d_data = d_data.rename(columns=retuple_map(d_data))
+    estimator = BayesianEstimator(model, d_data)
     parameter = estimator.get_parameters(prior_type='BDeu', equivalent_sample_size=ESS)
     #parameter = estimator.get_parameters(prior_type='K2')
     for param in parameter:
@@ -647,6 +733,3 @@ if __name__ == "__main__":
     cpds = model.get_cpds()
     for cpd in cpds:
         print(cpd)
-
-    end = time.time()
-    print("Time: "+"{:7.3f}".format(end-start))
