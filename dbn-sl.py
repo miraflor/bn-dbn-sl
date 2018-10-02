@@ -21,7 +21,7 @@ from pprint import pprint
 
 # CPU cores to use
 cores = mp.cpu_count()-2 # uses 5 cores
-cores = 1
+#cores = 1
 
 # Initial Values
 scoring_method = None
@@ -346,14 +346,20 @@ def unroll(init_network,trans_network,T):
     for edge in init_network.edges():
         fro = (edge[0],0)
         to = (edge[1],0)
-        u_network.add_edge(fro, to, weight=init_network[edge[0]][edge[1]]['weight'])
+        if 'weight' in init_network[edge[0]][edge[1]]:
+            u_network.add_edge(fro, to, weight=init_network[edge[0]][edge[1]]['weight'])
+        else:
+            u_network.add_edge(fro, to)
     # Grow the network across time
     slider_network = trans_network.copy()
     for t in range(1,T):
         for node in slider_network.nodes():
             u_network.add_node(node)
         for edge in slider_network.edges():
-            u_network.add_edge(edge[0], edge[1], weight=slider_network[edge[0]][edge[1]]['weight'])
+            if 'weight' in slider_network[edge[0]][edge[1]]:
+                u_network.add_edge(edge[0], edge[1], weight=slider_network[edge[0]][edge[1]]['weight'])
+            else:
+                u_network.add_edge(edge[0], edge[1])
         slider_network = increment(slider_network)
     return u_network
 
@@ -621,19 +627,19 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
     best_ind = tools.selBest(population, 1)[0]
     print("Best individual is %s, %s" % (''.join(str(x) for x in best_ind), best_ind.fitness.values))
     best_network = decode(best_ind,list(scoring_method.state_names))
-    best_network = nx.relabel_nodes(best_network, retuple_map(best_network))
-    pprint(list(best_network.edges()))
 
-    if type(best_network.nodes()[0]) is not tuple:
+    if type(list(best_network.nodes())[0]) is not tuple:
         print("Improving best individual")
         imp_best_ind = toolbox.improve(list(best_ind))
         final_best_ind = creator.Individual(imp_best_ind)
         final_best_ind.fitness.values = [toolbox.evaluate(final_best_ind)]
-
         print("Improved Best individual is %s, %s" % (''.join(str(x) for x in final_best_ind), final_best_ind.fitness.values))
         best_network = decode(final_best_ind,list(scoring_method.state_names))
+    else:
         best_network = nx.relabel_nodes(best_network, retuple_map(best_network))
-        pprint(list(best_network.edges()))
+
+    pprint(list(best_network.edges()))
+
 
     print("Time: "+"{:7.3f}".format(time.time()-start))
     return best_network
@@ -701,18 +707,22 @@ if __name__ == "__main__":
     d_data = d_data.rename(columns=detuple_map(d_data))
 
     ESS = 10 # equivalent sample size
-    #method = BdeuScore(data,equivalent_sample_size=ESS)
-    #method = BicScore(data)
-    #method = K2Score(data)
-    method = BdeuScore(d_data,equivalent_sample_size=ESS)
-    #method = BicScore(d_data)
-    #method = K2Score(d_data)
-
-    set_scoring_method(method)
 
     size = int(input("Population? "))
 
-    best_network = genetic_algorithm(pop_size=size)
+    method = BdeuScore(data,equivalent_sample_size=ESS)
+    #method = BicScore(data)
+    #method = K2Score(data)
+    set_scoring_method(method)
+    initial = genetic_algorithm(pop_size=size)
+
+    method = BdeuScore(d_data,equivalent_sample_size=ESS)
+    #method = BicScore(d_data)
+    #method = K2Score(d_data)
+    set_scoring_method(method)
+    transition = genetic_algorithm(pop_size=size)
+
+    best_network = unroll(initial,transition,2)
     print(list(best_network.nodes()))
 
     '''
