@@ -414,7 +414,7 @@ Other functions
 
 '''
 
-def report_model(best_model,rand_dag):
+def report_model(best_model):
     '''
     pos = nx.spectral_layout(best_model)
     #pos = nx.drawing.nx_agraph.graphviz_layout(best_model)
@@ -430,18 +430,14 @@ def report_model(best_model,rand_dag):
     print("Bic Score : "+str(score))
     score = K2Score(data).score(best_model)
     print("K2 Score : "+str(score))
-    '''
-    r = rand_dag.copy()
-    r.remove_nodes_from(list(nx.isolates(r)))
-    distance = nx.graph_edit_distance(r, best_model)
-    print("Edit distance : "+str(distance))
-    '''
 
-def genetic_algorithm(pop_size=10000,max_iter=1000):
+'''
 
-    creator.create("FitnessMax", base.Fitness, weights=(1.0,))
-    creator.create("Individual", list, fitness=creator.FitnessMax)
+DEAP Functions
 
+'''
+
+def setup_toolbox(nodes):
     toolbox = base.Toolbox()
 
     # Map for multiprocessing
@@ -457,7 +453,6 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
     toolbox.register("mutate", tools.mutUniformInt, low=0, up=2, indpb=0.1) # Mutation operator
 
     # Custom functions
-    nodes = list(scoring_method.state_names)
     toolbox.register("evaluate", score_code) # Objective function
     toolbox.register("repair", repair_code, nodes=nodes) # Repair operator
     toolbox.register("improve", improve_code, nodes=nodes) # Hill climbing operator
@@ -468,11 +463,17 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
     # drawn randomly from the current generation.
     toolbox.register("select", tools.selTournament, tournsize=3)
 
+    return toolbox
+
+def setup_stats():
     stats = tools.Statistics(lambda ind: ind.fitness.values)
     stats.register("avg", np.mean)
     stats.register("std", np.std)
     stats.register("min", np.min)
     stats.register("max", np.max)
+    return stats
+
+def ga_for_dbn(toolbox, stats, pop_size=10000,max_iter=1000):
 
     #CXPB, MUTPB = 0.5, 0.2
     CXPB, MUTPB = 0.5, 1
@@ -537,7 +538,6 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
                 # Fitness values of the children must be recalculated later
                 del child1.fitness.values
                 del child2.fitness.values
-        print("Children produced.")
 
         # Mutate the offspring, Repair if necessary
         for child in offspring:
@@ -545,7 +545,6 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
             if random.random() < MUTPB:
                 toolbox.mutate(list(child))
                 del child.fitness.values
-        print("Children mutated.")
 
         # Create a list of mutated offsprings, which can be handled by pool
         invalid = [ind for ind in offspring if not ind.fitness.valid]
@@ -553,7 +552,6 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
 
         # Repair if necessary
         n_invalid_list = toolbox.map(toolbox.repair, invalid_list)
-        print("Mutated children repaired.")
 
         '''
         # Do local improvements via hill climbing
@@ -574,8 +572,6 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
             str_ind = ''.join(str(e) for e in ind)
             ind[:] = list(ind_mapping[str_ind])
             ind.fitness.values = [fit]
-
-        print("  Evaluated %i individuals" % len(invalid))
 
         '''
         # The population is entirely replaced by the offspring
@@ -621,7 +617,6 @@ def genetic_algorithm(pop_size=10000,max_iter=1000):
         print("Time: "+"{:7.3f}".format(time.time()-start))
         g += 1 # Next generation
 
-
     print("-- End of (successful) evolution --")
 
     best_ind = tools.selBest(population, 1)[0]
@@ -664,7 +659,7 @@ if __name__ == "__main__":
 
     # data = pd.read_csv(filename)
 
-    nodes = list('ABCD')
+    nodes = list('ABCDE')
     periods = [0,1]
     nodes_dynamic = list(itertools.product(nodes,periods))
     prob = 0.5
@@ -711,17 +706,25 @@ if __name__ == "__main__":
 
     size = int(input("Population? "))
 
+    creator.create("FitnessMax", base.Fitness, weights=(1.0,))
+    creator.create("Individual", list, fitness=creator.FitnessMax)
+
+
+    stats = setup_stats()
+
     method = BdeuScore(data,equivalent_sample_size=ESS)
     #method = BicScore(data)
     #method = K2Score(data)
-    set_scoring_method(method)
-    initial = genetic_algorithm(pop_size=size)
+    set_scoring_method(method) # changes scoring_method (global)
+    toolbox = setup_toolbox(list(scoring_method.state_names))
+    initial = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
 
     method = BdeuScore(d_data,equivalent_sample_size=ESS)
     #method = BicScore(d_data)
     #method = K2Score(d_data)
-    set_scoring_method(method)
-    transition = genetic_algorithm(pop_size=size)
+    set_scoring_method(method) # changes scoring_method (global)
+    toolbox = setup_toolbox(list(scoring_method.state_names))
+    transition = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
 
     best_network = unroll(initial,transition,2)
     print(list(best_network.nodes()))
