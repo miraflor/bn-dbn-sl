@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Created on Mon Feb 12 14:00:44 2018
-
-@author: root
+@author: james_miraflor
 """
 
 import time, random, math, re, os, sys, itertools
@@ -30,6 +28,14 @@ score_db = {}
 init_codes = [] #
 
 def temp_print(string):
+    """
+    Temporarily prints a string.
+
+    Parameters
+    ----------
+    string: String to output
+
+    """
     sys.stdout.write(string)
     sys.stdout.flush()
     sys.stdout.write('\r')
@@ -37,12 +43,40 @@ def temp_print(string):
     sys.stdout.flush()
 
 def set_scoring_method(_scoring_method):
+    """
+    Sets the global variable for the preferred scoring method, selected from
+    BDeu (Bayesian Dirichlet Equivalent with Uniform Priors), Bayesian
+    Information Criterion (BIC), and K2 Score. The Pandas
+    DataFrame object is now within the scoring_method, and in the case of
+    BdeuScore, the ESS (equivalent Sample size).
+
+    Since the scoring method also contains the DataFrame, then fill_mutual
+    is called to create the mutual information table for each variable
+    in the DataFrame.
+
+    Parameters
+    ----------
+
+    scoring_method: Instance of a `StructureScore`-subclass
+        An instance of `K2Score`, `BdeuScore`, or `BicScore`.
+
+    """
     global scoring_method
     scoring_method = _scoring_method
     fill_mutual(_scoring_method.data)
 
-# Solve the mutual information matrix
 def fill_mutual(data):
+    """
+    Generates a table containing a list of mutual information for all variables
+    pairs in the parameter data in order to avoid recomputation. The table is
+    saved in global variable "mutual".
+
+    Parameters
+    ----------
+    data: A Pandas DataFrame object with specified columns, which will serve
+        as variables
+
+    """
     global mutual
     variables = data.columns.values.tolist()
     for x in variables:
@@ -59,7 +93,9 @@ def add_labels(network, nodes):
     Parameters
     ----------
     network: An nx.DiGraph() object with just integer labels.
-    nodes: list of nodes for the DAGs
+
+    nodes: list of nodes for the DAGs. The index of the node shall correspond
+        to the integer label of the network.
 
     Returns
     -------
@@ -71,10 +107,24 @@ def add_labels(network, nodes):
     new_network = nx.relabel_nodes(network,mapping)
     return new_network
 
-def adjacency_matrix(network,nodes):
-    # This way of getting adjacency matrix does not respect
-    # node order. We need to device a different one
-    #return nx.adjacency_matrix(network).toarray()
+def adjacency_matrix(network, nodes=None):
+    """
+    Creates an adjency matrix for a list of nodes given a network.
+    Note that nx.adjacency_matrix(network).toarray() does not respect
+    node order, thus the need for this function.
+
+    Parameters
+    ----------
+    network: An nx.DiGraph() object.
+    nodes: list of nodes to get adjency matrix for (optional)
+
+    Returns
+    -------
+    adjmat: An adjecency matrix for given nodes
+
+    """
+    if nodes == None:
+        nodes = network.nodes()
     nodelist = list(network.nodes())
     nodelist.sort()
     adjmat = np.zeros((len(nodelist),len(nodelist)))
@@ -84,54 +134,140 @@ def adjacency_matrix(network,nodes):
                 adjmat[nodes.index(x),nodes.index(y)] = 1
     return adjmat
 
-def encode(network,nodes):
-    adjacency = adjacency_matrix(network,nodes)
+def encode(dag, nodes):
+    """
+    Encodes a directed acyclic graph into a list of numbers 0, 1, 2 (ternary).
+    Consider the adjacency matrix A of the DAG. The list is a result of
+    concatenating the rows of the upper triangle of A with entries for
+    (X(i),X(i)) removed. Thus, assuming nodes {X(0), X(1), ..., X(n)},
+    from the nodes list, you have the list:
+
+        [ X(0)->X(1), X(0)->X(1), X(0)->X(3), ..., X(0)->X(i), ...,
+        X(0)->X(n), X(1)->X(2), X(1)->X(3), ..., X(1)->X(i), ...,
+        X(1)->X(n), X(2)->X(3), ... X(i)->X(i+1), X(i)->X(i+2), ...,
+        X(i)->X(n), ..., X(n-1)->X(n)].
+
+    From the specified DAG, X(i)->X(j) is 1 if there is an
+    edge from X(i) to X(j), 2 if there is an edge from X(j) to X(i), and 0
+    if there is no edge connecting the two nodes.
+
+    This encoding is used as opposed to the more usual binary encoding because
+    it eliminates the possibility of adding edges to self as well as edge B->A
+    if there is already an edge A->B. This makes the encoding more robust
+    against mutations that threaten the DAG structure.
+
+    Note that the length of the code will be equal to (number of nodes = n):
+
+        (n-1) + (n-2) + (n-3) + ... + 2 + 1 = (n-1) * n / 2
+
+    We will exploit this fact later in the decoding function.
+
+    Parameters
+    ----------
+    dag: An nx.DiGraph() object.
+
+    nodes: reference list of nodes (since the nodes of the DAG might not entirely
+    span the reference list of nodes) (optional)
+
+    Returns
+    -------
+    code: A list of numbers with elements from {0,1,2}.
+
+    """
+    if nodes is None:
+        nodes = dag.nodes()
+    adjacency = adjacency_matrix(dag,nodes)
     l = adjacency.shape[0]
-    chromosome = []
+    code = []
     for i in range(0,l):
         for j in range(i+1,l):
             if adjacency[i][j]==1:
-                chromosome.append(1)
+                code.append(1)
             elif adjacency[j][i]==1:
-                chromosome.append(2)
+                code.append(2)
             else:
-                chromosome.append(0)
-    return chromosome
+                code.append(0)
+    return code
 
-def decode(code,nodes):
-    c_size = len(code)
-    splice = int(math.sqrt(0.25+2*c_size)-0.5)+1
-    g = nx.DiGraph()
-    g.add_nodes_from(range(0,splice))
-    slice = 0
-    start = 1
+def decode(code, nodes):
+    """
+    Converts an encoding of the DAG (done using encode function above) into
+    the DAG itself. To do this, we try to recover the number of nodes of the
+    DAG from the length of the code. Given that the code is an encoding of the
+    upper triangle of the adjacency matrix of the DAG, we established that the
+    length l of code is: l = (n-1) * n / 2. Solving for n gives us:
+
+        n = (1/2) (1-sqrt(8*l+1)), (1/2) (sqrt(8*l+1)+1)
+
+    Obviously, only the second solution is admissible. We simplify it to
+    n = int( 0.5 + sqrt(2*l+0.25) ).
+
+    Given n, we proceed to examine the first (n-1) elements of the code to get
+    the adjacency list of the first element with the rest, the second (n-2)
+    elements to get the adjency list of the second element with the rest of
+    the nodes except the first node, and so on. From the adjacency list,
+    we build the network itself. We then label the node according to the
+    nodes list parameter.
+
+    Parameters
+    ----------
+    code: A list of numbers with elements from {0,1,2}.
+
+    nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
+    object with.
+
+    Returns
+    -------
+    dag: An nx.DiGraph() object, labeled according to nodes list.
+
+    """
+    # Figure the number of nodes from the length of code
+    # Create network with that number of nodes
+    num_nodes = int(math.sqrt(0.25+2*len(code))+0.5)
+    network = nx.DiGraph()
+    network.add_nodes_from(range(0,num_nodes))
+
+    # Set splice as equal to number of nodes.
+    splice, slice, start = num_nodes, 0, 1
     while splice>0:
         from_ = start-1
-        edgeList = code[slice:slice+splice-1]
-        for i in range(0,len(edgeList)):
-            edge = int(edgeList[i])
+        edge_list = code[slice:slice+splice-1]
+        for i in range(0,len(edge_list)):
+            edge = int(edge_list[i])
             if edge>=1:
                 to_ = start+i
                 if edge==1:
-                    g.add_edge(from_,to_)
+                    network.add_edge(from_,to_)
                 elif edge==2:
-                    g.add_edge(to_,from_)
+                    network.add_edge(to_,from_)
         start += 1
         slice = slice+splice-1
         splice -= 1
-    return add_labels(network=g,nodes=nodes)
-
-def init_score(_scoring_method, _score_db, _mutual):
-    global scoring_method, mutual, score_db
-    scoring_method = _scoring_method
-    score_db = _score_db
-    mutual = _mutual
+    dag = add_labels(network=network,nodes=nodes)
+    return dag
 
 def score_code(code):
-    # Note, string is used as key for score_db instead of tuple because
-    # Python dict function is optimized for string keys
-    # See http://lewk.org/blog/python-dictionary-optimizations for
-    # more details
+    """
+    Computes a score to measure how well the given `BayesianModel`, constructed
+    from the DAG structure represented by the code, fits to the data as
+    contained in the scoring method. To avoid computing scores for structures
+    encountered before, all scores are saved in a dictionary in which the
+    key is a string representation of the code (Python dict function is
+    optimized for string keys; see
+    http://lewk.org/blog/python-dictionary-optimizations for more details)
+    and the value is the score. The dictionary is checked first before
+    computing the score via the scoring method.
+
+    Parameters
+    ----------
+    code: A list of numbers with elements from {0,1,2}.
+
+    Returns
+    -------
+    score: Float object representing the score of the structure represented
+        by the code
+
+    """
     code_string = ''.join(str(x) for x in code)
     if code_string in score_db:
         score = score_db[code_string]
@@ -159,12 +295,21 @@ def score_code(code):
         '''
     return score
 
-def random_dag(nodes, subset=None, edge_prob=None):
+def init_score(_scoring_method, _score_db, _mutual):
+    global scoring_method, mutual, score_db
+    scoring_method = _scoring_method
+    score_db = _score_db
+    mutual = _mutual
+
+def random_dag(nodes, edge_prob=None):
     """
-    Generates a random dynamic acyclic graph using the gnp_random_graph()
+    Generates a random directed acyclic graph using the gnp_random_graph()
     creator (implementing an Erdős–Rényi graph) and only keeping edges that
     point from lower indices to higher. Code inspired by and modified
-    from: stackoverflow.com/q/13543069
+    from: stackoverflow.com/q/13543069.
+
+    The nodes of the random DAG are then relabeled based on the nodes
+    parameter.
 
     Parameters
     ----------
@@ -172,23 +317,20 @@ def random_dag(nodes, subset=None, edge_prob=None):
         A list of the node names that the generated DAGs should have.
 
     edge_prob: probability of any edge existing (optional)
-        Probability that any edge will exit, which means that the number of
-        edges in the graph
+        If not set, will draw a random number from 0 to 1.
 
     Returns
     -------
     dag: A random acyclic nx.DiGraph object
     """
-    if subset is None:
-        subset = nodes
+    if edge_prob == None:
+        edge_prob = random.random() # Probability of edge creation
     while True:
-        if edge_prob == None:
-            edge_prob = random.random() # Probability of edge creation
-        g = nx.fast_gnp_random_graph(len(subset),edge_prob,directed=True)
+        g = nx.fast_gnp_random_graph(len(nodes),edge_prob,directed=True)
         dag = nx.DiGraph([(u,v,{'weight':1}) for (u,v) in g.edges() if u<v])
         #if nx.is_directed_acyclic_graph(dag) and len(dag.edges())>0:
         if nx.is_directed_acyclic_graph(dag):
-            rlabels = list(range(0,len(subset)))
+            rlabels = list(range(0,len(nodes)))
             # Ensure numbering is randomized to remove bias due to order of nodes
             random.shuffle(rlabels)
             mapping = {v: k for v, k in enumerate(rlabels)}
@@ -198,8 +340,8 @@ def random_dag(nodes, subset=None, edge_prob=None):
                 if i not in dag.nodes():
                     dag.add_node(i)
             # Now, label the nodes
-            dag = add_labels(network=dag,nodes=subset)
-            diff = list(set(nodes)-set(subset))
+            dag = add_labels(network=dag,nodes=nodes)
+            diff = list(set(nodes)-set(dag.nodes()))
             dag.add_nodes_from(diff)
             return dag
 
@@ -290,23 +432,19 @@ def random_binary_weights(network):
         network[edge[0]][edge[1]]['weight'] = random.choice(categ)
     #return network
 
-def random_data(network,row_num,cols=None,noise=0.5):
-    noise_rows = int(noise*row_num)
-    non_noise_rows = row_num-noise_rows
+def random_data(network,rows,cols=None,error_prob=0.5):
     if cols is None:
         cols = sorted(network.cols())
-    data = pd.DataFrame(np.random.randint(0, 2, size=(non_noise_rows, len(cols))), columns=cols)
+    data = pd.DataFrame(np.random.randint(0, 2, size=(rows, len(cols))), columns=cols)
     # Topological sort on edges to ensure that the flow of values are valid
     edges = list(nx.topological_sort(nx.line_graph(network)))
     for edge in edges:
-        rel = network[edge[0]][edge[1]]['weight']
-        if rel==1:
-            data[edge[0]] = data[edge[1]]
-        elif rel==-1:
-            data[edge[0]] = 1 - data[edge[1]]
-    randata = pd.DataFrame(np.random.randint(0, 2, size=(noise_rows, len(cols))), columns=cols)
-    data = data.append(randata,ignore_index=True)
-    data = data.sample(frac=1).reset_index(drop=True) # Shuffle data
+        if random.random()<error_prob:
+            rel = network[edge[0]][edge[1]]['weight']
+            if rel==1:
+                data[edge[0]] = data[edge[1]]
+            elif rel==-1:
+                data[edge[0]] = 1 - data[edge[1]]
     return data
 
 '''
@@ -315,39 +453,64 @@ Dynamic functions
 
 '''
 
-def increment(dag):
-    mapping = {(node[0],node[1]):(node[0],node[1]+1) for node in dag.nodes()}
-    return nx.relabel_nodes(dag,mapping)
+def random_2dag(nodes, edge_prob=None):
+    """
+    Generates a random dynamic acyclic graph representing a "transition network"
+    in a dynamic probabilistic network (following [Friedman, Murphy & Russel,
+    1998]). The nodes are cloned and converted into tuples as follows:
 
-def random_2dag(nodes, subset=None, edge_prob=None):
-    if subset is None:
-        subset = nodes
+        ['X1','X2','X3',...] becomes [('X1',0),('X2',0),('X3',0),
+        ...,('X1',1),('X2',1),('X3',1)].
+
+    For the second set, ('Xi',1), a random directed graph was generated using
+    the random_dag() function above. All possible edges from ('Xi',0) to
+    ('Xi',1) are considered and added to the network with probability edge_prob.
+    This will ensure that past nodes does not have parents (the initial
+    networks will represent this).
+
+    Parameters
+    ----------
+    nodes: list of nodes for the DAGs
+        A list of the node names that the generated DAGs should have. These
+        nodes are cloned and converted into tuples.
+
+    edge_prob: probability of any edge existing (optional)
+        If not set, will draw a random number from 0 to 1.
+
+    Returns
+    -------
+    dag: A random acyclic nx.DiGraph object
+    """
+    # Set parameters
     if edge_prob == None:
         edge_prob = random.random() # Probability of edge creation
+    # Creates tuple (Var,0), (Var,1) for nodes to indicate two time periods
     nodes0, nodes1 = [], []
     for node in nodes:
         nodes0.append((node,0))
         nodes1.append((node,1))
+    # Creates an initial
     dag0 = nx.DiGraph()
     dag0.add_nodes_from(nodes0)
     dag1 = random_dag(nodes=nodes1,edge_prob=edge_prob)
     dag_new = nx.compose(dag0,dag1)
+    # Generate all possible combinations of (Var,0)->(Var,1), but add
+    # to dag only with probability edge_prob
     for element in itertools.product(nodes0,nodes1):
         if random.random()<edge_prob:
             dag_new.add_edge(element[0],element[1])
-    random_binary_weights(dag_new)
     return dag_new
 
-def unroll(init_network,trans_network,T):
+def unroll(prior_network,trans_network,T):
     u_network = nx.DiGraph()
     # Load initial network, with index 0
-    for node in init_network.nodes():
+    for node in prior_network.nodes():
         u_network.add_node((node,0))
-    for edge in init_network.edges():
+    for edge in prior_network.edges():
         fro = (edge[0],0)
         to = (edge[1],0)
-        if 'weight' in init_network[edge[0]][edge[1]]:
-            u_network.add_edge(fro, to, weight=init_network[edge[0]][edge[1]]['weight'])
+        if 'weight' in prior_network[edge[0]][edge[1]]:
+            u_network.add_edge(fro, to, weight=prior_network[edge[0]][edge[1]]['weight'])
         else:
             u_network.add_edge(fro, to)
     # Grow the network across time
@@ -363,7 +526,11 @@ def unroll(init_network,trans_network,T):
         slider_network = increment(slider_network)
     return u_network
 
-def dynamic_random_data(init_network,trans_network,obs,T,cols=None,error_prob=0.5):
+def increment(dag):
+    mapping = {(node[0],node[1]):(node[0],node[1]+1) for node in dag.nodes()}
+    return nx.relabel_nodes(dag,mapping)
+
+def dynamic_random_data(prior_network,trans_network,obs,T,cols=None,error_prob=0.05):
     # Create random dynamic data
     time_series = list(range(0,T))
     obs_series = list(range(0,obs))
@@ -372,7 +539,7 @@ def dynamic_random_data(init_network,trans_network,obs,T,cols=None,error_prob=0.
     data = pd.DataFrame(np.concatenate((obs_over_time,vars_data),axis=1), columns=['time','obs']+cols)
     data = data.sort_values(by=['time','obs']).reset_index(drop=True)
     # Topological sort on edges of unrolled network to ensure that the flow of values are valid
-    dynamic_network = unroll(init_network,trans_network,T)
+    dynamic_network = unroll(prior_network,trans_network,T)
     edges = list(nx.topological_sort(nx.line_graph(dynamic_network)))
     for edge in edges:
         for i in range(0,obs):
@@ -437,7 +604,16 @@ DEAP Functions
 
 '''
 
-def setup_toolbox(nodes):
+def setup_stats():
+    stats = tools.Statistics(lambda ind: ind.fitness.values)
+    stats.register("avg", np.mean)
+    stats.register("std", np.std)
+    stats.register("min", np.min)
+    stats.register("max", np.max)
+    stats.register("med", np.median)
+    return stats
+
+def setup_toolbox():
     toolbox = base.Toolbox()
 
     # Map for multiprocessing
@@ -453,6 +629,7 @@ def setup_toolbox(nodes):
     toolbox.register("mutate", tools.mutUniformInt, low=0, up=2, indpb=0.1) # Mutation operator
 
     # Custom functions
+    nodes = list(scoring_method.state_names)
     toolbox.register("evaluate", score_code) # Objective function
     toolbox.register("repair", repair_code, nodes=nodes) # Repair operator
     toolbox.register("improve", improve_code, nodes=nodes) # Hill climbing operator
@@ -464,14 +641,6 @@ def setup_toolbox(nodes):
     toolbox.register("select", tools.selTournament, tournsize=3)
 
     return toolbox
-
-def setup_stats():
-    stats = tools.Statistics(lambda ind: ind.fitness.values)
-    stats.register("avg", np.mean)
-    stats.register("std", np.std)
-    stats.register("min", np.min)
-    stats.register("max", np.max)
-    return stats
 
 def ga_for_dbn(toolbox, stats, pop_size=10000,max_iter=1000):
 
@@ -593,7 +762,6 @@ def ga_for_dbn(toolbox, stats, pop_size=10000,max_iter=1000):
         population += final_elite
         print("Elite selected and improved.")
         '''
-
         # Trim population
         population = tools.selBest(population, pop_size)
 
@@ -664,43 +832,44 @@ if __name__ == "__main__":
     nodes_dynamic = list(itertools.product(nodes,periods))
     prob = 0.5
 
+    print("Initial Network")
     g1 = random_dag(nodes=nodes,edge_prob=prob)
-    pprint(list(g1.nodes()))
+    random_binary_weights(g1)
+    print(list(g1.nodes()))
     for e in sorted(g1.edges()):
         print("("+e[0]+", "+e[1]+") : "+str(g1.get_edge_data(e[0],e[1])))
     nx.draw_networkx(g1)
     plt.show()
-
-    data = random_data(g1,1000,nodes,0.01)
-    print(data)
-
-    g2 = random_2dag(nodes=nodes,edge_prob=prob)
-    pprint(list(g2.nodes()))
-    for e in sorted(g2.edges()):
-        print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]))
-        print(str(g2.get_edge_data(e[0],e[1])))
     print()
+
+    print("Transition Network")
+    g2 = random_2dag(nodes=nodes,edge_prob=prob)
+    random_binary_weights(g2)
+    print(list(g2.nodes()))
+    for e in sorted(g2.edges()):
+        print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) + str(g2.get_edge_data(e[0],e[1])))
     nx.draw_networkx(g2)
     plt.show()
-
-    g3 = unroll(g1,g2,5)
-    pprint(list(g3.nodes()))
-    for e in list(nx.topological_sort(nx.line_graph(g3))):
-        print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]))
-        print(str(g3.get_edge_data(e[0],e[1])))
     print()
+
+    print("Dynamic Bayesian Network")
+    g3 = unroll(g1,g2,5)
+    print(list(g3.nodes()))
+    for e in list(nx.topological_sort(nx.line_graph(g3))):
+        print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) + str(g3.get_edge_data(e[0],e[1])))
     nx.draw_networkx(g3)
     plt.show()
+    print()
 
-    enc = encode(g3,list(g3.nodes()))
-    dec = decode(enc,list(g3.nodes()))
-    #print(enc)
-    pprint(list(unroll(g1,g2,2).edges()))
-
+    print("Data generated from Dynamic Bayesian Network")
     d_data = dynamic_random_data(g1,g2,5,7,nodes,0.1)
+    data =  d_data.copy().drop(['time','obs'], 1)
+    print(data)
     d_data = wide_data(d_data,2)
     d_data = d_data.drop(['time','obs'], 1)
     d_data = d_data.rename(columns=detuple_map(d_data))
+    print(d_data)
+    print()
 
     ESS = 10 # equivalent sample size
 
@@ -708,25 +877,23 @@ if __name__ == "__main__":
 
     creator.create("FitnessMax", base.Fitness, weights=(1.0,))
     creator.create("Individual", list, fitness=creator.FitnessMax)
-
-
     stats = setup_stats()
 
     method = BdeuScore(data,equivalent_sample_size=ESS)
     #method = BicScore(data)
     #method = K2Score(data)
     set_scoring_method(method) # changes scoring_method (global)
-    toolbox = setup_toolbox(list(scoring_method.state_names))
-    initial = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
+    toolbox = setup_toolbox()
+    prior = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
 
     method = BdeuScore(d_data,equivalent_sample_size=ESS)
     #method = BicScore(d_data)
     #method = K2Score(d_data)
     set_scoring_method(method) # changes scoring_method (global)
-    toolbox = setup_toolbox(list(scoring_method.state_names))
+    toolbox = setup_toolbox()
     transition = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
 
-    best_network = unroll(initial,transition,2)
+    best_network = unroll(prior,transition,2)
     print(list(best_network.nodes()))
     pprint(list(best_network.edges()))
 

@@ -1,0 +1,19 @@
+Some comments on my progress:
+
+While I did a hand-rolled version of the code a year and a half ago (originally in Java), I decided to rewrite it this time using Python and known packages pgmpy (probabilistic graphical models in python)* and deap (distributed evolutionary algorithms in python). I wanted to code to be readable and familiar to other developers/researchers to encourage further development. 
+
+I also used multiprocessing as much as I can, though I am limited to 6-7 CPU cores of my laptop and I always need to work somewhere with good air conditioning - the reason you saw me at Vertis north the other day. I am hoping to use the Beowulf cluster in the lab so I can test for data with more than 10 nodes.
+
+For learning DBNs, given that pgmpy can only learn static bayesian networks (and only using hill-climbing at that), I followed (Friedman, Murphy & Russel, 1991) wherein a prior network is learned for all of the data and a transition network is learned from a transformed data. I believe I covered this at p. 26-27 and p. 41-42 of the thesis proposal (version as of May 2016, attached below for reference). 
+
+Instead of using hill-climbing as Friedman proposed, however, I used genetic algorithm to get the best possible network, adopting and modifying (Larrañaga et al., 1996) which did the same exercise, but for static bayesian networks. I found out that genetic algorithm search beats by a considerable margin the hill-climbing methods as implemented in pgmpy, using BDEu, BIC, and K2 scoring methods. I guess this is a positive result and a good justification for GA. Given this, I am also thinking of submitting the code (once I prettified it) to pgmpy developers so they can incorporate GA. 
+
+I also want to test the code for machines with better computing power - I am currently stuck at 10,000 population, and I want to test it out for 1,000,000. Is it possible for me to get endorsed by the lab so I can use DOST-ASTI's COARE for this (though that might be an overkill)?
+
+I also deviated from Larrañaga et al, and other subsequent literature by using a ternary instead of binary representation the DAG chromosome in GA, to make the underlying DAG structure more robust to invalid mutation (a wrong mutation can may the underlying network non-DAG).**
+
+Following Sir Pros' critique, I steered away from my earlier intuition to combine simulated annealing and genetic algorithm (via reducing the mutation rate as the average score improves). I may still implement this though, as I think I'll be able to reach higher optima (even as I lengthen the number of generations for convergence). But for now, I just used a constant mutation rate.
+
+Another possible innovation that I implemented was combining genetic algorithm and hill-climbing. Basically, an "improve" operator was applied to the mutated offspring - improving them via hill-climbing and then throwing them back at the pool. The problem here is that it is computationally intensive to conduct hill-climbing operations to more than 100 offspring, let alone 10,000 which I am targeting. So I commented out this section until I have more processing power.
+
+On the problem of testing the algorithm (given that I have very limited data from MSI/Ma'am Helen), I had to devise a new way to generate random data for testing. What I did is to create a random structure and generate data from that structure, and then I'll check if I am to recover the structure using the method. I then do comparisons between the original random structure and the learned structure via graph edit distance. Problem here is that I cannot do straightforward comparisons due to (Verma & Pearl, 1990, also used as assumption for the BDeu score) which posits equivalence of substructures indistinguishable via experiments (e.g. A->B->C is equivalent to A<-B->C, A<-B<-C, A->B<-C). 
