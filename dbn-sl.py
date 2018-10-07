@@ -21,11 +21,10 @@ from pprint import pprint
 cores = mp.cpu_count()-2 # uses 5 cores
 #cores = 1
 
-# Initial Values
+# Global Values
 scoring_method = None
 mutual = {} # mutual information
 score_db = {}
-init_codes = [] #
 
 def temp_print(string):
     """
@@ -166,12 +165,13 @@ def encode(dag, nodes):
     ----------
     dag: An nx.DiGraph() object.
 
-    nodes: reference list of nodes (since the nodes of the DAG might not entirely
-    span the reference list of nodes) (optional)
+    nodes: reference list of nodes (since the nodes of the DAG might not
+        entirely span the reference list of nodes) (optional)
 
     Returns
     -------
-    code: A list of numbers with elements from {0,1,2}.
+    code: A list of numbers with elements from {0,1,2} representing the
+        encoding of a DAG
 
     """
     if nodes is None:
@@ -211,10 +211,11 @@ def decode(code, nodes):
 
     Parameters
     ----------
-    code: A list of numbers with elements from {0,1,2}.
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of a DAG
 
     nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
-    object with.
+        object with.
 
     Returns
     -------
@@ -246,6 +247,98 @@ def decode(code, nodes):
     dag = add_labels(network=network,nodes=nodes)
     return dag
 
+def repair_code(code,nodes):
+    """
+    Following (though deviating a bit from) (Larrañaga et al., 1998) and
+    (Friedman, Murphy & Russel, 1998), we introduce the repair operator to
+    ensure two things with regards the mutated or cross-overed code:
+
+        1) Ensure the DAG structure. This is done by sorting possible edges
+        according to mutual information scores computed from the data, and then
+        reversing the said edge in the decoded network if present. If the
+        structure is still not DAG, then remove the edge altogether. If still
+        not DAG, move to the next edge in the mutual information score list
+        and repeat operations until the decoded network is a DAG.
+
+        2) Before doing 1), check if the code  is for a transition network.
+        If it is, ensure first that "past" nodes do not have parents, which
+        means that there can be no edges from "present" to past" or "past"
+        to "past".
+
+    Encode the network and return.
+
+    Parameters
+    ----------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of a network (nx.DiGraph() object)
+
+    nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
+        object with (passed to the decode function)
+
+    Returns
+    -------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of a repaired network (nx.DiGraph() object)
+
+    """
+    network = decode(code,nodes)
+    # Check if network is a transition network
+    if '_' in nodes[0]:
+        # Remove all edges from present to past, past to past
+        edges = list(network.edges())
+        for edge in edges:
+            # Retuple each edge
+            t_edge = [(node.split('_')[0],int(node.split('_')[1])) for node in edge]
+            if t_edge[0][1]>t_edge[1][1] or (t_edge[0][1]==0 and t_edge[1][1]==0):
+                network.remove_edge(edge[0],edge[1])
+    # Ensure DAG
+    sorted_mutual = sorted(mutual.items(), key=lambda x:x[1])
+    for mi in sorted_mutual:
+        if nx.is_directed_acyclic_graph(network):
+            break
+        edge = mi[0].split(",")
+        if network.has_edge(edge[0],edge[1]):
+            network.remove_edge(edge[0],edge[1])
+            #'''
+            # Flip edge first. Check if cyclic. If cyclic, remove edge.
+            network.add_edge(edge[1],edge[0])
+            if not nx.is_directed_acyclic_graph(network):
+                network.remove_edge(edge[1],edge[0])
+            #'''
+    #code[:] = list(encode(network,nodes))
+    return list(encode(network,nodes))
+
+def improve_code(code,nodes):
+    """
+    Decodes the code into its corresponding Bayesian Network, and performs
+    Hill-climb search with the Bayesian Network as starting state. The final,
+    improved Bayesian Network is encoded and the encoding is returned. This
+    is used as an "improve" operator for our DEAP operations.
+
+    Parameters
+    ----------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of a Bayesian Network
+
+    nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
+        object with (passed to the decode function)
+
+    Returns
+    -------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of an improved Bayesian Network
+
+    """
+    network = decode(code,nodes)
+    model = BayesianModel()
+    model.add_nodes_from(sorted(network.nodes()))
+    model.add_edges_from(sorted(network.edges()))
+    est = HillClimbSearch(scoring_method.data, scoring_method=scoring_method)
+    best_model = est.estimate(start=model)
+    new_code = list(encode(best_model,nodes))
+    #code[:] = new_code
+    return new_code
+
 def score_code(code):
     """
     Computes a score to measure how well the given `BayesianModel`, constructed
@@ -260,7 +353,8 @@ def score_code(code):
 
     Parameters
     ----------
-    code: A list of numbers with elements from {0,1,2}.
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of a Bayesian Network
 
     Returns
     -------
@@ -294,12 +388,6 @@ def score_code(code):
         )
         '''
     return score
-
-def init_score(_scoring_method, _score_db, _mutual):
-    global scoring_method, mutual, score_db
-    scoring_method = _scoring_method
-    score_db = _score_db
-    mutual = _mutual
 
 def random_dag(nodes, edge_prob=None):
     """
@@ -341,34 +429,112 @@ def random_dag(nodes, edge_prob=None):
                     dag.add_node(i)
             # Now, label the nodes
             dag = add_labels(network=dag,nodes=nodes)
+            # Not all nodes will be represented in the DAG, so ensure that
+            # all elements of list nodes are added in the network
             diff = list(set(nodes)-set(dag.nodes()))
             dag.add_nodes_from(diff)
             return dag
 
 def random_code(nodes):
+    """
+    Generates a random code for an encoded DAG with parameter nodes as nodes
+    of the DAG. Depending on the nature of the parameter nodes, either a simple
+    random DAG is generated, if nodes is just a list of strings, or a random
+    DAG representing a "transition network" in a dynamic probabilistic network
+    (following [Friedman, Murphy & Russel, 1998], see random_2dag function),
+    if nodes is a list of tuples.
+
+    Parameters
+    ----------
+    nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
+        object with (passed to the encode function)
+
+    Returns
+    -------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of the generated network (nx.DiGraph() object)
+
+    """
     if type(nodes[0]) is tuple:
         return encode(random_2dag(nodes=nodes),nodes)
     else:
         return encode(random_dag(nodes=nodes),nodes)
 
 def random_codes(n):
+    """
+    Generate n unique random codes, as long as n does not exceed the number of
+    all unique DAGS, which is 2^(x(x-1)) where x is the number of nodes,
+    retrieved from the DataFrame stored in the scoring methods. The function
+    works by producing a valid random code and checking if it is unique.
+    If it is, it adds the random code to the list. The loop continues until
+    there are n random codes. A max number of iterations is set at 5 times the
+    number of all possible unique DAGS, to avoid long loops.
+
+    This is the non-multiprocessing version of random codes generation. Check
+    out random_codes_mp() for the multiprocessing version.
+
+    Parameters
+    ----------
+    n: integer, number of unique codes representing Bayesian Networks/Dynamic
+        Bayesian Networks that will be generated
+
+    Returns
+    -------
+    code: a list of size n of random encodings of unique Bayesian Networks/
+        Dynamic Bayesian Networks, wherein each encoding is a list of numbers
+        with elements from {0,1,2}, representing a network (nx.DiGraph() object)
+
+    """
     nodes = list(scoring_method.state_names)
     num_all = 2**(len(nodes)*(len(nodes)-1)) # number of all unique dags
     max_iter = 5*num_all # to avoid too long a loop, limit iterations
     iter, init_codes = 0, []
     while len(init_codes)<n and len(init_codes)<num_all and iter<max_iter:
-        code = random_code()
+        code = random_code(nodes)
         if code not in init_codes:
             init_codes.append(code)
             temp_print("Number of unique DAGS generated: %r" % len(init_codes))
     l = n if n<num_all else num_all
     return init_codes[0:l]
 
+'''
+
+Multiprocessing way of generating an initial pool of unique random codes.
+This is not necessary if user opts to use random_codes() function above,
+but this is very useful if generating more than 10,000 codes, especially
+since it becomes increasingly slower trying to produce a random code that
+is unique from the list of random codes you already produced.
+
+'''
+
+init_codes = [] # unique codes stored here, accessible by multiple processes
+
 def init_random_codes_mp(_init_codes):
+    """
+    The purpose of this function is to ensure that multiple processes can
+    access init_codes in pool-map.
+
+    """
     global init_codes
     init_codes = _init_codes
 
 def random_code_mp(nodes):
+    """
+    Generates a unique random code (not yet in init_codes) for an encoded DAG
+    (with parameter nodes as nodes of the DAG) by calling rand_code(). It does
+    this by looping while a unique random code is not found.
+
+    Parameters
+    ----------
+    nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
+        object with (passed to the encode function)
+
+    Returns
+    -------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of the generated network (nx.DiGraph() object)
+
+    """
     while True:
         code = random_code(nodes)
         if code not in init_codes:
@@ -376,6 +542,28 @@ def random_code_mp(nodes):
             return code
 
 def random_codes_mp(n):
+    """
+    Generate n unique random codes, as long as n does not exceed the number of
+    all unique DAGS, which is 2^(x(x-1)) where x is the number of nodes,
+    retrieved from the DataFrame stored in the scoring methods. The function
+    works by running random_code_mp() processes in parallel via pool map. Each
+    random_code_mp() saves a unique random code to the init_codes.
+
+    This is the multiprocessing version of random codes generation. Check
+    out random_codes() for the sequential version.
+
+    Parameters
+    ----------
+    n: integer, number of unique codes representing Bayesian Networks/Dynamic
+        Bayesian Networks that will be generated
+
+    Returns
+    -------
+    code: a list of size n of random encodings of unique Bayesian Networks/
+        Dynamic Bayesian Networks, wherein each encoding is a list of numbers
+        with elements from {0,1,2}, representing a network (nx.DiGraph() object)
+
+    """
     nodes = list(scoring_method.state_names)
     num_all = 2**(len(nodes)*(len(nodes)-1)) # number of all unique dags
     l = n if n<num_all else num_all
@@ -387,46 +575,22 @@ def random_codes_mp(n):
     rand_codes = pool.map(random_code_mp, [nodes]*l)
     return rand_codes
 
-def repair_code(code,nodes):
-    network = decode(code,nodes)
-    # Check if network is actually dynamic
-    if '_' in nodes[0]:
-        # Remove all edges from present to past, past to past
-        edges = list(network.edges())
-        for edge in edges:
-            # Retuple each edge
-            t_edge = [(node.split('_')[0],int(node.split('_')[1])) for node in edge]
-            if t_edge[0][1]>t_edge[1][1] or (t_edge[0][1]==0 and t_edge[1][1]==0):
-                network.remove_edge(edge[0],edge[1])
-    # Ensure DAG
-    sorted_mutual = sorted(mutual.items(), key=lambda x:x[1])
-    for mi in sorted_mutual:
-        if nx.is_directed_acyclic_graph(network):
-            break
-        edge = mi[0].split(",")
-        if network.has_edge(edge[0],edge[1]):
-            network.remove_edge(edge[0],edge[1])
-            #'''
-            # Flip edge first. Check if cyclic. If cyclic, remove edge.
-            network.add_edge(edge[1],edge[0])
-            if not nx.is_directed_acyclic_graph(network):
-                network.remove_edge(edge[1],edge[0])
-            #'''
-    #code[:] = list(encode(network,nodes))
-    return list(encode(network,nodes))
+'''
 
-def improve_code(code,nodes):
-    network = decode(code,nodes)
-    model = BayesianModel()
-    model.add_nodes_from(sorted(network.nodes()))
-    model.add_edges_from(sorted(network.edges()))
-    est = HillClimbSearch(scoring_method.data, scoring_method=scoring_method)
-    best_model = est.estimate(start=model)
-    new_code = list(encode(best_model,nodes))
-    #code[:] = new_code
-    return new_code
+For generating data
+
+'''
 
 def random_binary_weights(network):
+    """
+    Assigns random binary weights {-1,1} to the network edges. If edge does
+    not exist, weight is assumed to be 0.
+
+    Parameters
+    ----------
+    network: An nx.DiGraph() object
+
+    """
     categ = [-1,1]
     for edge in network.edges():
         network[edge[0]][edge[1]]['weight'] = random.choice(categ)
@@ -501,7 +665,59 @@ def random_2dag(nodes, edge_prob=None):
             dag_new.add_edge(element[0],element[1])
     return dag_new
 
+def increment(dag):
+    """
+    Increments a transition network by one time step, i.e.:
+
+        [('X1',t), ('X2',t), ('X3',t), ...] becomes [('X1',t+1),('X2',t+1),
+        ('X3',t+1), ....]
+
+    Parameters
+    ----------
+    dag: A random acyclic nx.DiGraph object, with tuples as node names.
+
+    Returns
+    -------
+    dag: A random acyclic nx.DiGraph object, with the second element of the
+        tuple (assumed as integer), incremented by 1.
+
+    """
+    mapping = {(node[0],node[1]):(node[0],node[1]+1) for node in dag.nodes()}
+    return nx.relabel_nodes(dag,mapping)
+
 def unroll(prior_network,trans_network,T):
+    """
+    "Unrolls" a prior network and a transition network into a T-period DBN.
+    Following (Friedman, Murphy & Russel, 1998), a DBN defined by a pair of
+    networks (B(0),B(->)) that corresponds to semi-infinite network over the
+    variables X[O], ... , X[oo]. Given that in pratice, we only reason about
+    a finite interval 0, ..., T, we just "unroll" the DPN structure
+    into a PN over X[O], ..., X[T] as follows:
+
+        "In slice 0, the parents of Xi[O] are those specified in the prior
+        network B(0); in slice t + 1, the parents of Xi[t+1] are those nodes
+        in slices t and t + 1 corresponding to the parents of Xi[1] in B(->).
+        We copy the conditional distributions for these variables in a
+        similar manner."
+
+    Parameters
+    ----------
+    prior_network:  An acyclic nx.DiGraph object representing the Bayesian
+        network that specifies the distribution over intial states Xi[0]
+
+    trans_network:  An acyclic nx.DiGraph object representing the Bayesian
+        network over variables Xi[0] U Xi[1] that specifies the transition
+        probability P(Xi[t+1]|Xj[t+1],Xk[t]) for all i,j,k
+
+    T: A positive integer to control the finite interval [0,T] the network
+        will be unrolled.
+
+    Returns
+    -------
+    u_network: An acyclic nx.DiGraph object representing the unrolled network
+        from prior_network and trans_network given interval [0,T]
+
+    """
     u_network = nx.DiGraph()
     # Load initial network, with index 0
     for node in prior_network.nodes():
@@ -525,10 +741,6 @@ def unroll(prior_network,trans_network,T):
                 u_network.add_edge(edge[0], edge[1])
         slider_network = increment(slider_network)
     return u_network
-
-def increment(dag):
-    mapping = {(node[0],node[1]):(node[0],node[1]+1) for node in dag.nodes()}
-    return nx.relabel_nodes(dag,mapping)
 
 def dynamic_random_data(prior_network,trans_network,obs,T,cols=None,error_prob=0.05):
     # Create random dynamic data
@@ -556,6 +768,20 @@ def dynamic_random_data(prior_network,trans_network,obs,T,cols=None,error_prob=0
     return data
 
 def wide_data(dynamic_data,T):
+    """
+    Desc
+
+    Parameters
+    ----------
+    dynamic_data: Pandas DataFrame object with the
+
+    T: Integer denoting time periods
+
+    Returns
+    -------
+    dynamic_data: a
+
+    """
     obs = dynamic_data['obs'].max()+1
     cols = list(dynamic_data.columns.values)[2:]
     for t in range(0,T):
@@ -604,6 +830,17 @@ DEAP Functions
 
 '''
 
+def init_deap_pool(_scoring_method, _score_db, _mutual):
+    """
+    The purpose of this function is to ensure that multiple processes can
+    access scoring_method, score_db, and mutual in pool-map.
+
+    """
+    global scoring_method, mutual, score_db
+    scoring_method = _scoring_method
+    score_db = _score_db
+    mutual = _mutual
+
 def setup_stats():
     stats = tools.Statistics(lambda ind: ind.fitness.values)
     stats.register("avg", np.mean)
@@ -619,7 +856,7 @@ def setup_toolbox():
     # Map for multiprocessing
     pool = mp.Pool(
         processes=cores,
-        initializer=init_score,
+        initializer=init_deap_pool,
         initargs=(scoring_method, score_db, mutual)
     )
     toolbox.register("map", pool.map)
@@ -832,12 +1069,13 @@ if __name__ == "__main__":
     nodes_dynamic = list(itertools.product(nodes,periods))
     prob = 0.5
 
-    print("Initial Network")
+    print("Prior Network")
     g1 = random_dag(nodes=nodes,edge_prob=prob)
     random_binary_weights(g1)
     print(list(g1.nodes()))
-    for e in sorted(g1.edges()):
-        print("("+e[0]+", "+e[1]+") : "+str(g1.get_edge_data(e[0],e[1])))
+    for e in list(nx.topological_sort(nx.line_graph(g1))):
+        print("((%r,0),(%r,0))" % (e[0],e[1]) + str(g1.get_edge_data(e[0],e[1])))
+
     nx.draw_networkx(g1)
     plt.show()
     print()
@@ -845,8 +1083,7 @@ if __name__ == "__main__":
     print("Transition Network")
     g2 = random_2dag(nodes=nodes,edge_prob=prob)
     random_binary_weights(g2)
-    print(list(g2.nodes()))
-    for e in sorted(g2.edges()):
+    for e in list(nx.topological_sort(nx.line_graph(g2))):
         print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) + str(g2.get_edge_data(e[0],e[1])))
     nx.draw_networkx(g2)
     plt.show()
@@ -879,6 +1116,8 @@ if __name__ == "__main__":
     creator.create("Individual", list, fitness=creator.FitnessMax)
     stats = setup_stats()
 
+    print("--------------------------------------------------------------")
+    print("Creating prior network")
     method = BdeuScore(data,equivalent_sample_size=ESS)
     #method = BicScore(data)
     #method = K2Score(data)
@@ -886,6 +1125,8 @@ if __name__ == "__main__":
     toolbox = setup_toolbox()
     prior = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
 
+    print("--------------------------------------------------------------")
+    print("Creating transition network")
     method = BdeuScore(d_data,equivalent_sample_size=ESS)
     #method = BicScore(d_data)
     #method = K2Score(d_data)
@@ -893,6 +1134,8 @@ if __name__ == "__main__":
     toolbox = setup_toolbox()
     transition = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
 
+    print("--------------------------------------------------------------")
+    print("Connecting two networks to produce dynamic bayesian network")
     best_network = unroll(prior,transition,2)
     print(list(best_network.nodes()))
     pprint(list(best_network.edges()))
