@@ -9,12 +9,11 @@ import networkx as nx, pgmpy
 import multiprocessing as mp
 import matplotlib.pyplot as plt
 
+from deap import creator, tools, base, algorithms
 from sklearn.metrics import mutual_info_score
-from pgmpy.models import BayesianModel
+from pgmpy.models import BayesianModel, DynamicBayesianNetwork
 from pgmpy.estimators import StructureEstimator, ConstraintBasedEstimator, ExhaustiveSearch
 from pgmpy.estimators import BayesianEstimator, BdeuScore, HillClimbSearch, K2Score, BicScore
-from deap import creator, tools, base, algorithms
-
 from pprint import pprint
 
 # CPU cores to use
@@ -247,7 +246,7 @@ def decode(code, nodes):
     dag = add_labels(network=network,nodes=nodes)
     return dag
 
-def repair_code(code,nodes):
+def repair_code(code, nodes):
     """
     Following (though deviating a bit from) (Larrañaga et al., 1998) and
     (Friedman, Murphy & Russel, 1998), we introduce the repair operator to
@@ -308,7 +307,7 @@ def repair_code(code,nodes):
     #code[:] = list(encode(network,nodes))
     return list(encode(network,nodes))
 
-def improve_code(code,nodes):
+def improve_code(code, nodes):
     """
     Decodes the code into its corresponding Bayesian Network, and performs
     Hill-climb search with the Bayesian Network as starting state. The final,
@@ -511,8 +510,7 @@ init_codes = [] # unique codes stored here, accessible by multiple processes
 
 def init_random_codes_mp(_init_codes):
     """
-    The purpose of this function is to ensure that multiple processes can
-    access init_codes in pool-map.
+    Ensures that multiple processes can access init_codes in pool-map.
 
     """
     global init_codes
@@ -596,10 +594,39 @@ def random_binary_weights(network):
         network[edge[0]][edge[1]]['weight'] = random.choice(categ)
     #return network
 
-def random_data(network,rows,cols=None,error_prob=0.5):
+def random_data(network, obs, cols=None, error_prob=0.5):
+    """
+    Generates a random binary data based on the network. For each row to be
+    generated, all nodes without parents are given random values, and then
+    their children are given either the values of their parents or the
+    opposites, based on the weight of the edge from the parent to the child,
+    with probability (1-error_prob). This is continued until all edges are
+    considered. So the flow of the values will be correct, a topological sort
+    is first done on the edges.
+
+    Note: This entire module may be replaced by probabilistic logic sampling.
+
+    Parameters
+    ----------
+    network: a nx.DiGraph() object, with "weight" parameter
+
+    obs: number of rows to be generated
+
+    cols: list of columns for which data will be generated, must be subset
+        of network; if not provided, cols = network.nodes() (optional)
+
+    error_prob: probability of generating a wrong parent-child value
+        relationship
+
+    Returns
+    -------
+    data: A Pandas DataFrame object with random binary data for cols
+
+    """
     if cols is None:
         cols = sorted(network.cols())
-    data = pd.DataFrame(np.random.randint(0, 2, size=(rows, len(cols))), columns=cols)
+    # Generate random data of size obs x len(cols)
+    data = pd.DataFrame(np.random.randint(0, 2, size=(obs, len(cols))), columns=cols)
     # Topological sort on edges to ensure that the flow of values are valid
     edges = list(nx.topological_sort(nx.line_graph(network)))
     for edge in edges:
@@ -644,6 +671,7 @@ def random_2dag(nodes, edge_prob=None):
     Returns
     -------
     dag: A random acyclic nx.DiGraph object
+
     """
     # Set parameters
     if edge_prob == None:
@@ -685,7 +713,7 @@ def increment(dag):
     mapping = {(node[0],node[1]):(node[0],node[1]+1) for node in dag.nodes()}
     return nx.relabel_nodes(dag,mapping)
 
-def unroll(prior_network,trans_network,T):
+def unroll(prior_network, trans_network,T):
     """
     "Unrolls" a prior network and a transition network into a T-period DBN.
     Following (Friedman, Murphy & Russel, 1998), a DBN defined by a pair of
@@ -742,11 +770,46 @@ def unroll(prior_network,trans_network,T):
         slider_network = increment(slider_network)
     return u_network
 
-def dynamic_random_data(prior_network,trans_network,obs,T,cols=None,error_prob=0.05):
-    # Create random dynamic data
+def dynamic_random_data(prior_network, trans_network, obs, T, cols=None, error_prob=0.05):
+    """
+    Generates a random binary data based on two networks - a prior network and
+    a transition network. The networks are unrolled based on T and then a
+    random data is generated from the unrolled network. As with random_data()
+    a random binary data is first generated, and this is replaced based on the
+    (topologically sorted) edge list of the unrolled network, with probability
+    (1-error_prob).
+
+    Note: This entire module may be replaced by probabilistic logic sampling.
+
+    Parameters
+    ----------
+    prior_network: a nx.DiGraph() object, with "weight" parameter, representing
+        the prior network (time 0)
+
+    trans_network: a nx.DiGraph() object, with "weight" parameter, representing
+        the transition network (time t,t+1); node names are tuples
+
+    obs: number of rows to be generated for each time period
+
+    T: number of time periods for which the data will be generated
+
+    cols: list of columns for which data will be generated, must be subset
+        of network; if not provided, cols = network.nodes() (optional)
+
+    error_prob: probability of generating a wrong parent-child value
+        relationship
+
+    Returns
+    -------
+    data: A Pandas DataFrame object with random binary data for (c,T)
+        (c in cols) pairs
+
+    """
+    # Create obs_over_time, a list of obs number - time period pairs
     time_series = list(range(0,T))
     obs_series = list(range(0,obs))
     obs_over_time = np.array(list(itertools.product(time_series,obs_series)))
+    # Generate random data
     vars_data = np.random.randint(0, 2, size=(T*obs, len(cols)))
     data = pd.DataFrame(np.concatenate((obs_over_time,vars_data),axis=1), columns=['time','obs']+cols)
     data = data.sort_values(by=['time','obs']).reset_index(drop=True)
@@ -769,21 +832,35 @@ def dynamic_random_data(prior_network,trans_network,obs,T,cols=None,error_prob=0
 
 def wide_data(dynamic_data,T):
     """
-    Desc
+    Transforms dynamic_data into "wide format", in which it has T sets of
+    columns representing the values of the variables for each time t in
+    [0,T-1]. Note that the dynamic_data should have a column 'obs' and 'time',
+    with 'time' as the first column, and 'obs' denoting the observation of the
+    variable set at time 'time'. Thus, the number of 'obs' should be constant
+    in time.
 
     Parameters
     ----------
-    dynamic_data: Pandas DataFrame object with the
+    dynamic_data: Pandas DataFrame object with columns 'time', 'obs', and a
+        column for each variable (now have tuples as column names)
 
     T: Integer denoting time periods
 
     Returns
     -------
-    dynamic_data: a
+    dynamic_data: Pandas DataFrame object with columns 'obs' and column for
+        each 'time'-'obs' pair from 0 to T
 
     """
+    # Sort data by 'time', then by 'obs'
+    dynamic_data = dynamic_data.sort_values(by=['time', 'obs'])
+    # Get number of observations
     obs = dynamic_data['obs'].max()+1
+    # Get a list of variables (by excluding for two columns - 'time' and 'obs')
     cols = list(dynamic_data.columns.values)[2:]
+    # "Widening" process: For each t, copy entire data to another set of
+    # columns, but shifted by obs*t rows. The last obs rows are then deleted.
+    # Repeat from 0 to T.
     for t in range(0,T):
         for col in cols:
             if t>0:
@@ -792,6 +869,7 @@ def wide_data(dynamic_data,T):
                 dynamic_data[(col,t)] = dynamic_data[col]
         if t>0:
             dynamic_data.drop(dynamic_data.tail(obs).index,inplace=True)
+    # The original columns are deleted (non-tuples)
     dynamic_data.drop(cols, axis=1, inplace=True)
     return dynamic_data
 
@@ -832,8 +910,8 @@ DEAP Functions
 
 def init_deap_pool(_scoring_method, _score_db, _mutual):
     """
-    The purpose of this function is to ensure that multiple processes can
-    access scoring_method, score_db, and mutual in pool-map.
+    Ensures that multiple processes can access scoring_method, score_db, and
+    mutual in pool-map.
 
     """
     global scoring_method, mutual, score_db
@@ -842,6 +920,15 @@ def init_deap_pool(_scoring_method, _score_db, _mutual):
     mutual = _mutual
 
 def setup_stats():
+    """
+    Generates the statistics that will be compiled per each generation
+    for DEAP.
+
+    Returns
+    -------
+    stats: A tools.Statistics() object for DEAP
+
+    """
     stats = tools.Statistics(lambda ind: ind.fitness.values)
     stats.register("avg", np.mean)
     stats.register("std", np.std)
@@ -851,6 +938,16 @@ def setup_stats():
     return stats
 
 def setup_toolbox():
+    """
+    Generates the toolbox for the DEAP genetic algorithm. All operators
+    for map, mate, mutate, evaluate, repair, improve, and select will be
+    set and configured here.
+
+    Returns
+    -------
+    toolbox: A base.Toolbox() object for DEAP
+
+    """
     toolbox = base.Toolbox()
 
     # Map for multiprocessing
@@ -879,7 +976,7 @@ def setup_toolbox():
 
     return toolbox
 
-def ga_for_dbn(toolbox, stats, pop_size=10000,max_iter=1000):
+def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000):
 
     #CXPB, MUTPB = 0.5, 0.2
     CXPB, MUTPB = 0.5, 1
@@ -1154,7 +1251,20 @@ if __name__ == "__main__":
     #parameter = estimator.get_parameters(prior_type='K2')
     for param in parameter:
         print(param)
-
     cpds = model.get_cpds()
     for cpd in cpds:
         print(cpd)
+
+    '''
+    dynamic_model = DynamicBayesianNetwork()
+    dynamic_model.add_nodes_from(sorted(best_network.nodes()))
+    dynamic_model.add_edges_from(sorted(best_network.edges()))
+    estimator = BayesianEstimator(dynamic_model, d_data)
+    parameter = estimator.get_parameters(prior_type='BDeu', equivalent_sample_size=ESS)
+    #parameter = estimator.get_parameters(prior_type='K2')
+    for param in parameter:
+        print(param)
+    cpds = dynamic_model.get_cpds()
+    for cpd in cpds:
+        print(cpd)
+    '''
