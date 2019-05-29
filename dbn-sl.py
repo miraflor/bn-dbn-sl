@@ -12,8 +12,11 @@ import matplotlib.pyplot as plt
 from deap import creator, tools, base, algorithms
 from sklearn.metrics import mutual_info_score
 from pgmpy.models import BayesianModel, DynamicBayesianNetwork
+from pgmpy.factors.discrete import TabularCPD, State
 from pgmpy.estimators import StructureEstimator, ConstraintBasedEstimator, ExhaustiveSearch
 from pgmpy.estimators import BayesianEstimator, BdeuScore, HillClimbSearch, K2Score, BicScore
+from pgmpy.sampling import BayesianModelSampling
+from pgmpy.readwrite import XMLBIFReader, XMLBIFWriter
 from pprint import pprint
 
 # CPU cores to use
@@ -434,6 +437,55 @@ def random_dag(nodes, edge_prob=None):
             dag.add_nodes_from(diff)
             return dag
 
+def random_2dag(nodes, edge_prob=None):
+    """
+    Generates a random dynamic acyclic graph representing a "transition network"
+    in a dynamic probabilistic network (following [Friedman, Murphy & Russel,
+    1998]). The nodes are cloned and converted into tuples as follows:
+
+        ['X1','X2','X3',...] becomes [('X1',0),('X2',0),('X3',0),
+        ...,('X1',1),('X2',1),('X3',1)].
+
+    For the second set, ('Xi',1), a random directed graph was generated using
+    the random_dag() function above. All possible edges from ('Xi',0) to
+    ('Xi',1) are considered and added to the network with probability edge_prob.
+    This will ensure that past nodes does not have parents (the initial
+    networks will represent this).
+
+    Parameters
+    ----------
+    nodes: list of nodes for the DAGs
+        A list of the node names that the generated DAGs should have. These
+        nodes are cloned and converted into tuples.
+
+    edge_prob: probability of any edge existing (optional)
+        If not set, will draw a random number from 0 to 1.
+
+    Returns
+    -------
+    dag: A random acyclic nx.DiGraph object
+
+    """
+    # Set parameters
+    if edge_prob == None:
+        edge_prob = random.random() # Probability of edge creation
+    # Creates tuple (Var,0), (Var,1) for nodes to indicate two time periods
+    nodes0, nodes1 = [], []
+    for node in nodes:
+        nodes0.append((node,0))
+        nodes1.append((node,1))
+    # Creates an initial
+    dag0 = nx.DiGraph()
+    dag0.add_nodes_from(nodes0)
+    dag1 = random_dag(nodes=nodes1,edge_prob=edge_prob)
+    dag_new = nx.compose(dag0,dag1)
+    # Generate all possible combinations of (Var,0)->(Var,1), but add
+    # to dag only with probability edge_prob
+    for element in itertools.product(nodes0,nodes1):
+        if random.random()<edge_prob:
+            dag_new.add_edge(element[0],element[1])
+    return dag_new
+
 def random_code(nodes):
     """
     Generates a random code for an encoded DAG with parameter nodes as nodes
@@ -575,147 +627,130 @@ def random_codes_mp(n):
 
 '''
 
-For generating data
+Bayesian models
 
 '''
 
-def random_binary_weights(network):
+def random_normal_weights(network, mu=0, sigma=1):
     """
-    Assigns random binary weights {-1,1} to the network edges. If edge does
-    not exist, weight is assumed to be 0.
+    Assigns normally distributed random weights of mean mu and variance sigma
+    to the network edges.
 
     Parameters
     ----------
     network: An nx.DiGraph() object
 
+    mu: Mean
+
+    sigma:  Standard deviation
+
     """
-    categ = [-1,1]
+
+    weights = iter(np.random.normal(mu, sigma, len(network.edges())))
     for edge in network.edges():
-        network[edge[0]][edge[1]]['weight'] = random.choice(categ)
+        network[edge[0]][edge[1]]['weight'] = next(weights)
     #return network
 
-def random_data(network, obs, cols=None, error_prob=0.5):
+def sigmoid_binary_cpds(network):
     """
-    Generates a random binary data based on the network. For each row to be
-    generated, all nodes without parents are given random values, and then
-    their children are given either the values of their parents or the
-    opposites, based on the weight of the edge from the parent to the child,
-    with probability (1-error_prob). This is continued until all edges are
-    considered. So the flow of the values will be correct, a topological sort
-    is first done on the edges.
-
-    Note: This entire module may be replaced by probabilistic logic sampling.
+    Creates a list of CPDs by applying the sigmoid function to the weights
+    of a network with nodes of binary state.
 
     Parameters
     ----------
-    network: a nx.DiGraph() object, with "weight" parameter
-
-    obs: number of rows to be generated
-
-    cols: list of columns for which data will be generated, must be subset
-        of network; if not provided, cols = network.nodes() (optional)
-
-    error_prob: probability of generating a wrong parent-child value
-        relationship
+    network: An nx.DiGraph() object
 
     Returns
     -------
-    data: A Pandas DataFrame object with random binary data for cols
+    cpds: a list of objects of type TabularCPD containing the probability
+        distribution of nodes based on the combination of values of their
+        parent nodes.
 
     """
-    if cols is None:
-        cols = sorted(network.cols())
-    # Generate random data of size obs x len(cols)
-    data = pd.DataFrame(np.random.randint(0, 2, size=(obs, len(cols))), columns=cols)
-    # Topological sort on edges to ensure that the flow of values are valid
-    edges = list(nx.topological_sort(nx.line_graph(network)))
-    for edge in edges:
-        if random.random()<error_prob:
-            rel = network[edge[0]][edge[1]]['weight']
-            if rel==1:
-                data[edge[0]] = data[edge[1]]
-            elif rel==-1:
-                data[edge[0]] = 1 - data[edge[1]]
-    return data
 
-'''
+    cpds = []
+    for node in network.nodes():
+        parents = list(network.predecessors(node))
+        comb = 2**len(parents)
+        table = np.zeros(comb)
+        up = comb*2
+        for i in range(0,comb):
+            c = format(i+up, '#0'+str(len(parents))+'b')[4:]
+            sum = 0
+            for j in range(0,len(c)):
+                weight = network[parents[j]][node]['weight']
+                #print(parents[j]+"-"+str(c[j])+"-"+str(weight))
+                sum += weight*int(c[j])
+            table[i] = 1/(1+math.exp(-sum))
+        cpd_table = [table, 1-table]
+        cpd = TabularCPD(node,2,cpd_table,evidence=parents,
+            evidence_card=[2]*len(parents))
+        cpds.append(cpd)
+    return cpds
 
-Dynamic functions
-
-'''
-
-def random_2dag(nodes, edge_prob=None):
+def create_BayesianModel(network, cpds=None, data=None, prior_type='BDeu', equivalent_sample_size=5, pseudo_counts=None):
     """
-    Generates a random dynamic acyclic graph representing a "transition network"
-    in a dynamic probabilistic network (following [Friedman, Murphy & Russel,
-    1998]). The nodes are cloned and converted into tuples as follows:
-
-        ['X1','X2','X3',...] becomes [('X1',0),('X2',0),('X3',0),
-        ...,('X1',1),('X2',1),('X3',1)].
-
-    For the second set, ('Xi',1), a random directed graph was generated using
-    the random_dag() function above. All possible edges from ('Xi',0) to
-    ('Xi',1) are considered and added to the network with probability edge_prob.
-    This will ensure that past nodes does not have parents (the initial
-    networks will represent this).
+    Creates a BayesianModel object from a specified directed acyclic graph and
+    a list of conditional probability distributions (CPD) if provided.
 
     Parameters
     ----------
-    nodes: list of nodes for the DAGs
-        A list of the node names that the generated DAGs should have. These
-        nodes are cloned and converted into tuples.
+    network:  A nx.DiGraph() object representing a DAG that encodes a BN
 
-    edge_prob: probability of any edge existing (optional)
-        If not set, will draw a random number from 0 to 1.
+    cpds:  A list of pgmpy TabularCPD object representing Conditional
+        Probability Distributions (CPD) (optional)
 
-    Returns
-    -------
-    dag: A random acyclic nx.DiGraph object
+    data: A Pandas DataFrame object containing the data from which the CPDs
+        will be learned if the CPDs do not exist; if data and cpds are both
+        none, then the model won't have any CPDs (optional)
 
-    """
-    # Set parameters
-    if edge_prob == None:
-        edge_prob = random.random() # Probability of edge creation
-    # Creates tuple (Var,0), (Var,1) for nodes to indicate two time periods
-    nodes0, nodes1 = [], []
-    for node in nodes:
-        nodes0.append((node,0))
-        nodes1.append((node,1))
-    # Creates an initial
-    dag0 = nx.DiGraph()
-    dag0.add_nodes_from(nodes0)
-    dag1 = random_dag(nodes=nodes1,edge_prob=edge_prob)
-    dag_new = nx.compose(dag0,dag1)
-    # Generate all possible combinations of (Var,0)->(Var,1), but add
-    # to dag only with probability edge_prob
-    for element in itertools.product(nodes0,nodes1):
-        if random.random()<edge_prob:
-            dag_new.add_edge(element[0],element[1])
-    return dag_new
-
-def increment(dag):
-    """
-    Increments a transition network by one time step, i.e.:
-
-        [('X1',t), ('X2',t), ('X3',t), ...] becomes [('X1',t+1),('X2',t+1),
-        ('X3',t+1), ....]
-
-    Parameters
-    ----------
-    dag: A random acyclic nx.DiGraph object, with tuples as node names.
+    prior_type: 'dirichlet', 'BDeu', or 'K2'
+        string indicting which type of prior to use for the model parameters.
+        - If 'prior_type' is 'dirichlet', the following must be provided:
+            'pseudo_counts' = dirichlet hyperparameters; a dict containing, for each variable, a list
+             with a "virtual" count for each variable state, that is added to the state counts.
+             (lexicographic ordering of states assumed)
+        - If 'prior_type' is 'BDeu', then an 'equivalent_sample_size'
+            must be specified instead of 'pseudo_counts'. This is equivalent to
+            'prior_type=dirichlet' and using uniform 'pseudo_counts' of
+            `equivalent_sample_size/(node_cardinality*np.prod(parents_cardinalities))` for each node.
+            'equivalent_sample_size' can either be a numerical value or a dict that specifies
+            the size for each variable seperately.
+        - A prior_type of 'K2' is a shorthand for 'dirichlet' + setting every pseudo_count to 1,
+            regardless of the cardinality of the variable.
+        If cpds list is provided, then these parameters can be left blank.
 
     Returns
     -------
-    dag: A random acyclic nx.DiGraph object, with the second element of the
-        tuple (assumed as integer), incremented by 1.
+    model: A pgmpy BayesianModel object
 
     """
-    mapping = {(node[0],node[1]):(node[0],node[1]+1) for node in dag.nodes()}
-    return nx.relabel_nodes(dag,mapping)
 
-def unroll(prior_network, trans_network,T):
+    # Create BayesianModel
+    model = BayesianModel()
+    model.add_nodes_from(sorted(network.nodes()))
+    model.add_edges_from(sorted(network.edges()))
+    # Add CPDs from list cpds
+    if cpds is not None:
+        for cpd in cpds:
+            model.add_cpds(cpd)
+    # Create CPDs from data if there are no CPDs
+    elif data is not None:
+        # If there is data, generate CPDs using Bayesian estimation with given
+        # prior type, equivalent sample size, and pseudo counts
+        estimator = BayesianEstimator(model, data)
+        parameter = estimator.get_parameters(
+            prior_type=prior_type,
+            equivalent_sample_size=equivalent_sample_size,
+            pseudo_counts=pseudo_counts
+        )
+        for param in parameter:
+            model.add_cpds(param)
+    return model
+
+def unroll_DBN(prior_BN, transition_BN, T):
     """
-    "Unrolls" a prior network and a transition network into a T-period DBN.
+    "Unrolls" a prior BN and a transition BN into a T-period DBN.
     Following (Friedman, Murphy & Russel, 1998), a DBN defined by a pair of
     networks (B(0),B(->)) that corresponds to semi-infinite network over the
     variables X[O], ... , X[oo]. Given that in pratice, we only reason about
@@ -730,105 +765,70 @@ def unroll(prior_network, trans_network,T):
 
     Parameters
     ----------
-    prior_network:  An acyclic nx.DiGraph object representing the Bayesian
-        network that specifies the distribution over intial states Xi[0]
+    prior_BN:  A pgmpy BayesianModel object representing the Bayesian
+        network that specifies the distribution over initial states Xi[0].
+        Note: prior_BN nodes should not be tuples as the function itself
+        will convert them into tuples.
 
-    trans_network:  An acyclic nx.DiGraph object representing the Bayesian
+    transition_BN:  A pgmpy BayesianModel object representing the Bayesian
         network over variables Xi[0] U Xi[1] that specifies the transition
-        probability P(Xi[t+1]|Xj[t+1],Xk[t]) for all i,j,k
+        probability P(Xi[t+1]|Xj[t+1],Xk[t]) for all i,j,k.
+        Note: transition_BN nodes should be tuples, with the first element
+        corresponding to the nodes of prior_BN and the second element
+        taken from [0,1].
 
     T: A positive integer to control the finite interval [0,T] the network
         will be unrolled.
 
     Returns
     -------
-    u_network: An acyclic nx.DiGraph object representing the unrolled network
-        from prior_network and trans_network given interval [0,T]
+    dbn: A pgmpy BayesianModel object representing the unrolled network
+        from prior_BN and transition_BN given interval [0,T]
 
     """
-    u_network = nx.DiGraph()
-    # Load initial network, with index 0
-    for node in prior_network.nodes():
-        u_network.add_node((node,0))
-    for edge in prior_network.edges():
-        fro = (edge[0],0)
-        to = (edge[1],0)
-        if 'weight' in prior_network[edge[0]][edge[1]]:
-            u_network.add_edge(fro, to, weight=prior_network[edge[0]][edge[1]]['weight'])
-        else:
-            u_network.add_edge(fro, to)
-    # Grow the network across time
-    slider_network = trans_network.copy()
-    for t in range(1,T):
-        for node in slider_network.nodes():
-            u_network.add_node(node)
-        for edge in slider_network.edges():
-            if 'weight' in slider_network[edge[0]][edge[1]]:
-                u_network.add_edge(edge[0], edge[1], weight=slider_network[edge[0]][edge[1]]['weight'])
-            else:
-                u_network.add_edge(edge[0], edge[1])
-        slider_network = increment(slider_network)
-    return u_network
+    dbn = BayesianModel()
 
-def dynamic_random_data(prior_network, trans_network, obs, T, cols=None, error_prob=0.05):
-    """
-    Generates a random binary data based on two networks - a prior network and
-    a transition network. The networks are unrolled based on T and then a
-    random data is generated from the unrolled network. As with random_data()
-    a random binary data is first generated, and this is replaced based on the
-    (topologically sorted) edge list of the unrolled network, with probability
-    (1-error_prob).
+    # Load prior network (nodes, edges, CPDs), with index 0
+    for node in prior_BN.nodes():
+        dbn.add_node((node,0))
+    for edge in prior_BN.edges():
+        dbn.add_edge((edge[0],0), (edge[1],0))
+    for cpd in prior_BN.get_cpds():
+        new_variables = [(x,0) for x in cpd.variables]
+        evidence = new_variables[1:] if len(new_variables)>1 else None
+        evidence_card = cpd.cardinality[1:] if len(new_variables)>1 else None
+        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
+             evidence=evidence, evidence_card=evidence_card)
+        dbn.add_cpds(new_cpd)
 
-    Note: This entire module may be replaced by probabilistic logic sampling.
+    # Grow the network across time, incrementing edges but with same CPDs
+    for t in range(0,T+1):
+        for node in transition_BN.nodes():
+            dbn.add_node((node[0],node[1]+t))
+        for edge in transition_BN.edges():
+            dbn.add_edge((edge[0][0],edge[0][1]+t),(edge[1][0],edge[1][1]+t))
+        for cpd in transition_BN.get_cpds():
+            new_variables = [(x[0],x[1]+t) for x in cpd.variables]
+            evidence = new_variables[1:] if len(new_variables)>1 else None
+            evidence_card = cpd.cardinality[1:] if len(new_variables)>1 else None
+            new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
+                 evidence=evidence, evidence_card=evidence_card)
+            exists = False
+            # If dependent variable exists, then don't add CPD anymores
+            for existing_cpd in dbn.get_cpds():
+                if new_cpd.variable == existing_cpd.variable:
+                    exists = True
+                    break
+            if not exists:
+                dbn.add_cpds(new_cpd)
 
-    Parameters
-    ----------
-    prior_network: a nx.DiGraph() object, with "weight" parameter, representing
-        the prior network (time 0)
+    return dbn
 
-    trans_network: a nx.DiGraph() object, with "weight" parameter, representing
-        the transition network (time t,t+1); node names are tuples
+'''
 
-    obs: number of rows to be generated for each time period
+Other functions
 
-    T: number of time periods for which the data will be generated
-
-    cols: list of columns for which data will be generated, must be subset
-        of network; if not provided, cols = network.nodes() (optional)
-
-    error_prob: probability of generating a wrong parent-child value
-        relationship
-
-    Returns
-    -------
-    data: A Pandas DataFrame object with random binary data for (c,T)
-        (c in cols) pairs
-
-    """
-    # Create obs_over_time, a list of obs number - time period pairs
-    time_series = list(range(0,T))
-    obs_series = list(range(0,obs))
-    obs_over_time = np.array(list(itertools.product(time_series,obs_series)))
-    # Generate random data
-    vars_data = np.random.randint(0, 2, size=(T*obs, len(cols)))
-    data = pd.DataFrame(np.concatenate((obs_over_time,vars_data),axis=1), columns=['time','obs']+cols)
-    data = data.sort_values(by=['time','obs']).reset_index(drop=True)
-    # Topological sort on edges of unrolled network to ensure that the flow of values are valid
-    dynamic_network = unroll(prior_network,trans_network,T)
-    edges = list(nx.topological_sort(nx.line_graph(dynamic_network)))
-    for edge in edges:
-        for i in range(0,obs):
-            if random.random()>error_prob:
-                rel = dynamic_network[edge[0]][edge[1]]['weight']
-                # time_0 = edge[0][1], time_1 = edge[1][1], obs = i
-                obs_ind = data.loc[data['obs']==i]
-                row_t_0 = obs_ind.loc[obs_ind['time']==edge[0][1]].index[0]
-                row_t_1 = obs_ind.loc[obs_ind['time']==edge[1][1]].index[0]
-                if rel==1:
-                    data.ix[row_t_1,edge[1][0]] = data.ix[row_t_0,edge[0][0]]
-                elif rel==-1:
-                    data.ix[row_t_1,edge[1][0]] = 1-data.ix[row_t_0,edge[0][0]]
-    return data
+'''
 
 def wide_data(dynamic_data,T):
     """
@@ -879,27 +879,81 @@ def detuple_map(obj):
 def retuple_map(obj):
     return {var:(var.split('_')[0],int(var.split('_')[1])) for var in list(obj)}
 
-'''
+def detuple_BayesianModel(model):
+    new_model = BayesianModel()
+    for node in model.nodes():
+        new_model.add_node(node[0]+'_'+str(node[1]))
+    for edge in model.edges():
+        x = edge[0][0]+'_'+str(edge[0][1])
+        y = edge[1][0]+'_'+str(edge[1][1])
+        new_model.add_edge(x, y)
+    for cpd in model.get_cpds():
+        new_variables = [x[0]+'_'+str(x[1]) for x in cpd.variables]
+        evidence = new_variables[1:] if len(new_variables)>1 else None
+        evidence_card = cpd.cardinality[1:] if len(new_variables)>1 else None
+        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
+             evidence=evidence, evidence_card=evidence_card)
+        new_model.add_cpds(new_cpd)
+    return new_model
 
-Other functions
+def retuple_BayesianModel(model):
+    new_model = BayesianModel()
+    for node in model.nodes():
+        new_model.add_node((node.split('_')[0],int(node.split('_')[1])))
+    for edge in model.edges():
+        x = (edge[0].split('_')[0],int(edge[0].split('_')[1]))
+        y = (edge[1].split('_')[0],int(edge[1].split('_')[1]))
+        new_model.add_edge(x, y)
+    for cpd in model.get_cpds():
+        new_variables = [(x.split('_')[0],int(x.split('_')[1])) for x in cpd.variables]
+        evidence = new_variables[1:] if len(new_variables)>1 else None
+        evidence_card = cpd.cardinality[1:] if len(new_variables)>1 else None
+        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
+             evidence=evidence, evidence_card=evidence_card)
+        new_model.add_cpds(new_cpd)
+    return new_model
 
-'''
+def print_model(model, print_nodes=True, print_edges=True, print_cpds=True, viz_model=True):
+    print("Model --------------------")
+    if print_nodes:
+        print("Nodes: ")
+        print(list(model.nodes()))
+    if print_edges:
+        print("Edges: ")
+        for e in list(nx.topological_sort(nx.line_graph(model))):
+            print("((%r,0),(%r,0))" % (e[0],e[1]) +
+                str(model.get_edge_data(e[0],e[1])))
+        '''
+        for e in list(nx.topological_sort(nx.line_graph(model))):
+            print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) +
+                str(g2_model.get_edge_data(e[0],e[1])))
+        '''
+    if print_cpds:
+        print("Conditional Probability Tables: ")
+        for cpd in model.get_cpds():
+            print(cpd)
+    print("--------------------------")
+    if viz_model:
+        pos = nx.shell_layout(model)
+        #pos = nx.drawing.nx_agraph.graphviz_layout(model)
+        nx.draw(model, pos, with_labels=True, arrows=True)
+        plt.show()
 
-def report_model(best_model):
+def report_model(model):
     '''
-    pos = nx.spectral_layout(best_model)
-    #pos = nx.drawing.nx_agraph.graphviz_layout(best_model)
-    nx.draw(best_model, pos, with_labels=True, arrows=True)
+    pos = nx.spectral_layout(model)
+    #pos = nx.drawing.nx_agraph.graphviz_layout(model)
+    nx.draw(model, pos, with_labels=True, arrows=True)
     plt.show()
     '''
-    print(sorted(best_model.nodes()))
-    pprint(sorted(best_model.edges()))
-    print("Best Genotype : "+''.join(str(x) for x in encode(best_model,nodes=sorted(best_model.nodes()))))
-    score = BdeuScore(data, equivalent_sample_size=ESS).score(best_model)
+    print(sorted(model.nodes()))
+    pprint(sorted(model.edges()))
+    print("Best Genotype : "+''.join(str(x) for x in encode(model,nodes=sorted(model.nodes()))))
+    score = BdeuScore(data, equivalent_sample_size=ESS).score(model)
     print("Bdeu Score : "+str(score))
-    score = BicScore(data).score(best_model)
+    score = BicScore(data).score(model)
     print("Bic Score : "+str(score))
-    score = K2Score(data).score(best_model)
+    score = K2Score(data).score(model)
     print("K2 Score : "+str(score))
 
 '''
@@ -1076,13 +1130,13 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000):
             ind[:] = list(ind_mapping[str_ind])
             ind.fitness.values = [fit]
 
-        '''
         # The population is entirely replaced by the offspring
         population[:] = offspring
-        '''
 
+        '''
         # Add offspring to population
         population += offspring
+        '''
 
         '''
         # Clone n best from population as elite to be impoved through hill climbing
@@ -1138,18 +1192,10 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000):
 
     pprint(list(best_network.edges()))
 
-
     print("Time: "+"{:7.3f}".format(time.time()-start))
     return best_network
 
-
-
-#
-# Main driver
-#
-
-if __name__ == "__main__":
-    random.seed(916)
+def main():
 
     #load_data("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
     #load_data("coral_bn_small.csv")
@@ -1161,49 +1207,46 @@ if __name__ == "__main__":
 
     # data = pd.read_csv(filename)
 
-    nodes = list('ABCDE')
+    nodes = list('ABC')
     periods = [0,1]
     nodes_dynamic = list(itertools.product(nodes,periods))
     prob = 0.5
 
     print("Prior Network")
     g1 = random_dag(nodes=nodes,edge_prob=prob)
-    random_binary_weights(g1)
-    print(list(g1.nodes()))
-    for e in list(nx.topological_sort(nx.line_graph(g1))):
-        print("((%r,0),(%r,0))" % (e[0],e[1]) + str(g1.get_edge_data(e[0],e[1])))
-
-    nx.draw_networkx(g1)
-    plt.show()
-    print()
+    random_normal_weights(g1)
+    cpds = sigmoid_binary_cpds(g1)
+    g1_model = create_BayesianModel(g1,cpds=cpds)
+    #print_model(g1_model)
 
     print("Transition Network")
     g2 = random_2dag(nodes=nodes,edge_prob=prob)
-    random_binary_weights(g2)
-    for e in list(nx.topological_sort(nx.line_graph(g2))):
-        print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) + str(g2.get_edge_data(e[0],e[1])))
-    nx.draw_networkx(g2)
-    plt.show()
-    print()
+    random_normal_weights(g2)
+    cpds = sigmoid_binary_cpds(g2)
+    g2_model = create_BayesianModel(g2,cpds=cpds)
+    #print_model(g2_model)
 
+    '''
+    Sampling
+    '''
+
+    #'''
     print("Dynamic Bayesian Network")
-    g3 = unroll(g1,g2,5)
-    print(list(g3.nodes()))
-    for e in list(nx.topological_sort(nx.line_graph(g3))):
-        print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) + str(g3.get_edge_data(e[0],e[1])))
-    nx.draw_networkx(g3)
-    plt.show()
-    print()
+    g3_model = unroll_DBN(g1_model,g2_model,5)
+    #print_model(g3_model)
+
+    g3_model_2 = detuple_BayesianModel(g3_model)
+    print_model(g3_model_2,print_edges=False,print_cpds=False,viz_model=False)
 
     print("Data generated from Dynamic Bayesian Network")
-    d_data = dynamic_random_data(g1,g2,5,7,nodes,0.1)
-    data =  d_data.copy().drop(['time','obs'], 1)
+    inference = BayesianModelSampling(g3_model_2)
+    data = inference.forward_sample(size=1000)
+    data = data.reindex(columns=g3_model_2.nodes())
+
     print(data)
-    d_data = wide_data(d_data,2)
-    d_data = d_data.drop(['time','obs'], 1)
-    d_data = d_data.rename(columns=detuple_map(d_data))
-    print(d_data)
     print()
+    input()
+    #'''
 
     ESS = 10 # equivalent sample size
 
@@ -1220,7 +1263,26 @@ if __name__ == "__main__":
     #method = K2Score(data)
     set_scoring_method(method) # changes scoring_method (global)
     toolbox = setup_toolbox()
-    prior = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
+    prior = ga_for_dbn(toolbox=toolbox, stats=stats, pop_size=size)
+    prior_BN = create_BayesianModel(prior, data=data, prior_type='BDeu', ESS=ESS)
+    #prior_BN = create_BayesianModel(prior, data=data, prior_type='K2')
+    print("CPDS")
+    pprint(list(prior_BN.get_cpds()))
+    '''
+    for cpd in cpds:
+        print(cpd)
+        new_variables = [(x,0) for x in cpd.variables]
+        evidence = new_variables[1:] if len(new_variables) > 1 else None
+        evidence_card = cpd.cardinality[1:] if len(new_variables) > 1 else None
+        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
+             evidence=evidence, evidence_card=evidence_card)
+        print(new_cpd)
+    '''
+    writer = XMLBIFWriter(prior_BN)
+    writer.write_xmlbif(filename='C:\\Users\\James Matthew\\Documents\\thesis\prior_BN.xmlbif')
+    print(prior_BN.is_iequivalent(g1_model))
+    #distance = nx.graph_edit_distance(prior_BN.moralize(), g1_model.moralize())
+    #print("Edit distance : "+str(distance))
 
     print("--------------------------------------------------------------")
     print("Creating transition network")
@@ -1229,31 +1291,30 @@ if __name__ == "__main__":
     #method = K2Score(d_data)
     set_scoring_method(method) # changes scoring_method (global)
     toolbox = setup_toolbox()
-    transition = ga_for_dbn(toolbox=toolbox,stats=stats,pop_size=size)
+    transition = ga_for_dbn(toolbox=toolbox, stats=stats, pop_size=size)
+    #transition = nx.relabel_nodes(transition,detuple_map(transition))
+    transition_BN = create_BayesianModel(transition, data=d_data, prior_type='BDeu', ESS=ESS)
+    #transition_BN = create_BayesianModel(transition, data=d_data, prior_type='K2')
+    print("CPDS")
+    pprint(list(transition_BN.get_cpds()))
+    writer = XMLBIFWriter(transition_BN)
+    writer.write_xmlbif(filename='C:\\Users\\James Matthew\\Documents\\thesis\\transition_BN.xmlbif')
+    print(transition_BN.is_iequivalent(g2_model))
+    #distance = nx.graph_edit_distance(transition_BN.moralize(), g2_model.moralize())
+    #print("Edit distance : "+str(distance))
+
+    # Show networks
+    nx.draw_networkx(prior)
+    plt.show()
+    nx.draw_networkx(transition)
+    plt.show()
 
     print("--------------------------------------------------------------")
     print("Connecting two networks to produce dynamic bayesian network")
-    best_network = unroll(prior,transition,2)
-    print(list(best_network.nodes()))
-    pprint(list(best_network.edges()))
-
-    '''
-    distance = nx.graph_edit_distance(rand_dag, best_network)
-    print("Edit distance : "+str(distance))
-    '''
-
-    model = BayesianModel()
-    model.add_nodes_from(sorted(best_network.nodes()))
-    model.add_edges_from(sorted(best_network.edges()))
-    d_data = d_data.rename(columns=retuple_map(d_data))
-    estimator = BayesianEstimator(model, d_data)
-    parameter = estimator.get_parameters(prior_type='BDeu', equivalent_sample_size=ESS)
-    #parameter = estimator.get_parameters(prior_type='K2')
-    for param in parameter:
-        print(param)
-    cpds = model.get_cpds()
-    for cpd in cpds:
-        print(cpd)
+    unroll_periods = input("How many periods to unroll: ")
+    tbn = unroll_DBN(prior_BN,transition_BN,int(unroll_periods))
+    writer = BIFWriter(tbn)
+    writer.write_bif(filename='C:\\Users\\James Matthew\\Documents\\thesis\\tbn.xmlbif')
 
     '''
     dynamic_model = DynamicBayesianNetwork()
@@ -1268,3 +1329,11 @@ if __name__ == "__main__":
     for cpd in cpds:
         print(cpd)
     '''
+
+#
+# Main driver
+#
+
+if __name__ == "__main__":
+    #random.seed(1031)
+    main()
