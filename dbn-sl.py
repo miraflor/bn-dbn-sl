@@ -19,6 +19,8 @@ from pgmpy.sampling import BayesianModelSampling
 from pgmpy.readwrite import XMLBIFReader, XMLBIFWriter
 from pprint import pprint
 
+path = 'C:\\Users\\James Matthew\\Documents\\thesis'
+
 # CPU cores to use
 cores = mp.cpu_count()-2 # uses 5 cores
 #cores = 1
@@ -585,9 +587,11 @@ def random_code_mp(nodes):
         encoding of the generated network (nx.DiGraph() object)
 
     """
+    count = 0
     while True:
+        count += 1
         code = random_code(nodes)
-        if code not in init_codes:
+        if code not in init_codes or count>2**(len(nodes)*(len(nodes)-1)):
             init_codes.append(code)
             return code
 
@@ -920,10 +924,11 @@ def print_model(model, print_nodes=True, print_edges=True, print_cpds=True, viz_
         print(list(model.nodes()))
     if print_edges:
         print("Edges: ")
+        pprint(list(model.edges()))
+        '''
         for e in list(nx.topological_sort(nx.line_graph(model))):
             print("((%r,0),(%r,0))" % (e[0],e[1]) +
                 str(model.get_edge_data(e[0],e[1])))
-        '''
         for e in list(nx.topological_sort(nx.line_graph(model))):
             print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) +
                 str(g2_model.get_edge_data(e[0],e[1])))
@@ -1217,14 +1222,14 @@ def main():
     random_normal_weights(g1)
     cpds = sigmoid_binary_cpds(g1)
     g1_model = create_BayesianModel(g1,cpds=cpds)
-    #print_model(g1_model)
+    print_model(g1_model)
 
     print("Transition Network")
     g2 = random_2dag(nodes=nodes,edge_prob=prob)
     random_normal_weights(g2)
     cpds = sigmoid_binary_cpds(g2)
     g2_model = create_BayesianModel(g2,cpds=cpds)
-    #print_model(g2_model)
+    print_model(g2_model)
 
     '''
     Sampling
@@ -1232,21 +1237,32 @@ def main():
 
     #'''
     print("Dynamic Bayesian Network")
-    g3_model = unroll_DBN(g1_model,g2_model,5)
-    #print_model(g3_model)
-
+    g3_model = unroll_DBN(g1_model,g2_model,11)
     g3_model_2 = detuple_BayesianModel(g3_model)
-    print_model(g3_model_2,print_edges=False,print_cpds=False,viz_model=False)
-
     print("Data generated from Dynamic Bayesian Network")
     inference = BayesianModelSampling(g3_model_2)
-    data = inference.forward_sample(size=1000)
-    data = data.reindex(columns=g3_model_2.nodes())
+    samples = inference.forward_sample(size=1000)
+    samples = samples.reindex(columns=g3_model_2.nodes())
+    #print(samples)
 
-    print(data)
-    print()
-    input()
-    #'''
+    vars = list(dict.fromkeys([col.split('_')[0] for col in samples.columns]))
+    times = list(dict.fromkeys([col.split('_')[1] for col in samples.columns]))
+
+    data = None
+    for time in times:
+        slice = samples.filter(regex='_'+time+'$')
+        slice.columns = vars
+        slice.insert(0, 'time', time)
+        slice.insert(1, 'obs', list(range(1,len(slice)+1)))
+        if data is None:
+            data = slice.copy()
+        else:
+            data = data.append(slice, ignore_index=True)
+    #print(data)
+
+    static_data =  data.copy().drop(['time','obs'], 1)
+    dynamic_data = wide_data(data,2)
+    dynamic_data =  dynamic_data.copy().drop(['time','obs'], 1)
 
     ESS = 10 # equivalent sample size
 
@@ -1258,69 +1274,73 @@ def main():
 
     print("--------------------------------------------------------------")
     print("Creating prior network")
-    method = BdeuScore(data,equivalent_sample_size=ESS)
-    #method = BicScore(data)
-    #method = K2Score(data)
+    print(static_data)
+    method = BdeuScore(static_data,equivalent_sample_size=ESS)
+    #method = BicScore(static_data)
+    #method = K2Score(static_data)
     set_scoring_method(method) # changes scoring_method (global)
     toolbox = setup_toolbox()
     prior = ga_for_dbn(toolbox=toolbox, stats=stats, pop_size=size)
-    prior_BN = create_BayesianModel(prior, data=data, prior_type='BDeu', ESS=ESS)
-    #prior_BN = create_BayesianModel(prior, data=data, prior_type='K2')
-    print("CPDS")
-    pprint(list(prior_BN.get_cpds()))
-    '''
-    for cpd in cpds:
-        print(cpd)
-        new_variables = [(x,0) for x in cpd.variables]
-        evidence = new_variables[1:] if len(new_variables) > 1 else None
-        evidence_card = cpd.cardinality[1:] if len(new_variables) > 1 else None
-        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
-             evidence=evidence, evidence_card=evidence_card)
-        print(new_cpd)
-    '''
+    print(prior.nodes())
+    print(static_data.columns)
+    prior_BN = create_BayesianModel(prior, data=static_data, prior_type='BDeu', equivalent_sample_size=ESS)
+    #prior_BN = create_BayesianModel(prior, data=static_data, prior_type='K2')
+    print_model(prior_BN)
+
     writer = XMLBIFWriter(prior_BN)
-    writer.write_xmlbif(filename='C:\\Users\\James Matthew\\Documents\\thesis\prior_BN.xmlbif')
-    print(prior_BN.is_iequivalent(g1_model))
+    writer.write_xmlbif(filename=path+'\prior_BN.xmlbif')
     #distance = nx.graph_edit_distance(prior_BN.moralize(), g1_model.moralize())
     #print("Edit distance : "+str(distance))
 
     print("--------------------------------------------------------------")
     print("Creating transition network")
+    print(dynamic_data)
+    # need to detuple dynamic_data !!!!!!!!!!!!!!!
+    d_data = dynamic_data.copy().rename(columns=detuple_map(dynamic_data))
     method = BdeuScore(d_data,equivalent_sample_size=ESS)
     #method = BicScore(d_data)
     #method = K2Score(d_data)
     set_scoring_method(method) # changes scoring_method (global)
     toolbox = setup_toolbox()
     transition = ga_for_dbn(toolbox=toolbox, stats=stats, pop_size=size)
-    #transition = nx.relabel_nodes(transition,detuple_map(transition))
-    transition_BN = create_BayesianModel(transition, data=d_data, prior_type='BDeu', ESS=ESS)
+    transition = nx.relabel_nodes(transition,detuple_map(transition))
+    transition_BN = create_BayesianModel(transition, data=d_data, prior_type='BDeu', equivalent_sample_size=ESS)
     #transition_BN = create_BayesianModel(transition, data=d_data, prior_type='K2')
-    print("CPDS")
-    pprint(list(transition_BN.get_cpds()))
-    writer = XMLBIFWriter(transition_BN)
-    writer.write_xmlbif(filename='C:\\Users\\James Matthew\\Documents\\thesis\\transition_BN.xmlbif')
+    transition_BN = retuple_BayesianModel(transition_BN)
+    print_model(transition_BN)
+
+
+    print("Original Model (Prior)")
+    print_model(g1_model, print_cpds=False, viz_model=False)
+    print("Learned Model (Transition)")
+    print_model(prior_BN, print_cpds=False, viz_model=False)
+    print(prior_BN.is_iequivalent(g1_model))
+
+    print("Original Model (Transition)")
+    print_model(g2_model, print_cpds=False, viz_model=False)
+    print("Learned Model (Transition)")
+    print_model(transition_BN, print_cpds=False, viz_model=False)
     print(transition_BN.is_iequivalent(g2_model))
+
+
+    writer = XMLBIFWriter(transition_BN)
+    writer.write_xmlbif(filename=path+'\\transition_BN.xmlbif')
     #distance = nx.graph_edit_distance(transition_BN.moralize(), g2_model.moralize())
     #print("Edit distance : "+str(distance))
 
-    # Show networks
-    nx.draw_networkx(prior)
-    plt.show()
-    nx.draw_networkx(transition)
-    plt.show()
 
     print("--------------------------------------------------------------")
     print("Connecting two networks to produce dynamic bayesian network")
     unroll_periods = input("How many periods to unroll: ")
     tbn = unroll_DBN(prior_BN,transition_BN,int(unroll_periods))
     writer = BIFWriter(tbn)
-    writer.write_bif(filename='C:\\Users\\James Matthew\\Documents\\thesis\\tbn.xmlbif')
+    writer.write_bif(filename=path+'\\tbn.xmlbif')
 
     '''
     dynamic_model = DynamicBayesianNetwork()
     dynamic_model.add_nodes_from(sorted(best_network.nodes()))
     dynamic_model.add_edges_from(sorted(best_network.edges()))
-    estimator = BayesianEstimator(dynamic_model, d_data)
+    estimator = BayesianEstimator(dynamic_model, dynamic_data)
     parameter = estimator.get_parameters(prior_type='BDeu', equivalent_sample_size=ESS)
     #parameter = estimator.get_parameters(prior_type='K2')
     for param in parameter:
