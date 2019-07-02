@@ -850,6 +850,26 @@ Other functions
 '''
 
 def samples_to_data(samples):
+    """
+    Transforms samples data (a dataframe object output  of an inference
+    procedure on BayesianModelSampling object - either forward_sample,
+    likelihood_weighted_sample, or rejection_sample), into a dataframe object
+    with column 'obs' and 'time', with 'time' as the first column, and 'obs'
+    denoting the observation of the variable set at time 'time'. Thus, the
+    number of 'obs' should be constant in time.
+
+    Parameters
+    ----------
+    samples: Pandas DataFrame object that is an output of an inference
+        procedure (forward_sample, likelihood_weighted_sample, or
+        rejection_sample) on a BayesianModelSampling object
+
+    Returns
+    -------
+    data: Pandas DataFrame object with columns 'time', 'obs', and a
+        column for each variable (now have tuples as column names)
+
+    """
     vars = list(dict.fromkeys([col.split('_')[0] for col in samples.columns]))
     times = list(dict.fromkeys([col.split('_')[1] for col in samples.columns]))
     data = None
@@ -1275,14 +1295,14 @@ def main():
     random_normal_weights(g1, sigma=2)
     cpds = sigmoid_binary_cpds(g1)
     g1_model = create_BayesianModel(g1,cpds=cpds)
-    print_model(g1_model, viz_model=False)
+    print_model(g1_model)
 
     print("Transition Network")
     g2 = random_2dag(nodes=nodes,edge_prob=prob)
     random_normal_weights(g2, sigma=2)
     cpds = sigmoid_binary_cpds(g2)
     g2_model = create_BayesianModel(g2,cpds=cpds)
-    print_model(g2_model, viz_model=False)
+    print_model(g2_model)
 
     print("Dynamic Bayesian Network")
     T = int(input("How many time periods to unroll?: "))
@@ -1299,7 +1319,7 @@ def main():
     inference = BayesianModelSampling(g3_model_2)
     #samples = inference.forward_sample(size=size)
     #samples = inference.likelihood_weighted_sample(size=size)
-    samples = inference.rejection_sample(size=size)    
+    samples = inference.rejection_sample(size=size)
     samples = samples.reindex(columns=g3_model_2.nodes())
     data = samples_to_data(samples)
 
@@ -1310,7 +1330,7 @@ def main():
     print("Data generated from Dynamic Bayesian Network")
 
     print("--------------------------------------------------------------")
-    print("Learning the network through genetic algorithm")
+    print("Learning the network through Genetic Algorithm")
 
     size = int(input("Population?: "))
 
