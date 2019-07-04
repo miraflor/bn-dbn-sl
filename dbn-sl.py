@@ -25,11 +25,6 @@ path = 'C:\\Users\\James Matthew\\Documents\\thesis'
 cores = mp.cpu_count()-2 # uses 5 cores
 #cores = 1
 
-# Global Values
-scoring_method = None
-mutual = {} # mutual information
-score_db = {}
-
 def temp_print(string):
     """
     Temporarily prints a string.
@@ -45,48 +40,12 @@ def temp_print(string):
     sys.stdout.flush()
     sys.stdout.flush()
 
-def set_scoring_method(_scoring_method):
-    """
-    Sets the global variable for the preferred scoring method, selected from
-    BDeu (Bayesian Dirichlet Equivalent with Uniform Priors), Bayesian
-    Information Criterion (BIC), and K2 Score. The Pandas
-    DataFrame object is now within the scoring_method, and in the case of
-    BdeuScore, the ESS (equivalent Sample size).
+'''
 
-    Since the scoring method also contains the DataFrame, then fill_mutual
-    is called to create the mutual information table for each variable
-    in the DataFrame.
+Functions on networks and DAGs
+NOTE: review detuple_map, retuple_map
 
-    Parameters
-    ----------
-
-    scoring_method: Instance of a `StructureScore`-subclass
-        An instance of `K2Score`, `BdeuScore`, or `BicScore`.
-
-    """
-    global scoring_method
-    scoring_method = _scoring_method
-    fill_mutual(_scoring_method.data)
-
-def fill_mutual(data):
-    """
-    Generates a table containing a list of mutual information for all variables
-    pairs in the parameter data in order to avoid recomputation. The table is
-    saved in global variable "mutual".
-
-    Parameters
-    ----------
-    data: A Pandas DataFrame object with specified columns, which will serve
-        as variables
-
-    """
-    global mutual
-    variables = data.columns.values.tolist()
-    for x in variables:
-        for y in variables:
-            _x = data[x].tolist()
-            _y = data[y].tolist()
-            mutual[x+","+y] = mutual_info_score(_x,_y)
+'''
 
 def add_labels(network, nodes):
     """
@@ -109,6 +68,12 @@ def add_labels(network, nodes):
     mapping = {v: k for v, k in enumerate(nodes)}
     new_network = nx.relabel_nodes(network,mapping)
     return new_network
+
+def detuple_map(obj):
+    return {(var[0],var[1]):var[0]+'_'+str(var[1]) for var in list(obj)}
+
+def retuple_map(obj):
+    return {var:(var.split('_')[0],int(var.split('_')[1])) for var in list(obj)}
 
 def adjacency_matrix(network, nodes=None):
     """
@@ -136,6 +101,166 @@ def adjacency_matrix(network, nodes=None):
             if network.has_edge(x,y):
                 adjmat[nodes.index(x),nodes.index(y)] = 1
     return adjmat
+
+def random_dag(nodes, edge_prob=None):
+    """
+    Generates a random directed acyclic graph using the gnp_random_graph()
+    creator (implementing an Erdős–Rényi graph) and only keeping edges that
+    point from lower indices to higher. Code inspired by and modified
+    from: stackoverflow.com/q/13543069.
+
+    The nodes of the random DAG are then relabeled based on the nodes
+    parameter.
+
+    Parameters
+    ----------
+    nodes: list of nodes for the DAGs
+        A list of the node names that the generated DAGs should have.
+
+    edge_prob: probability of any edge existing (optional)
+        If not set, will draw a random number from 0 to 1.
+
+    Returns
+    -------
+    dag: A random acyclic nx.DiGraph object
+    """
+    if edge_prob == None:
+        edge_prob = random.random() # Probability of edge creation
+    while True:
+        g = nx.fast_gnp_random_graph(len(nodes),edge_prob,directed=True)
+        dag = nx.DiGraph([(u,v,{'weight':1}) for (u,v) in g.edges() if u<v])
+        #if nx.is_directed_acyclic_graph(dag) and len(dag.edges())>0:
+        if nx.is_directed_acyclic_graph(dag):
+            rlabels = list(range(0,len(nodes)))
+            # Ensure numbering is randomized to remove bias due to order of nodes
+            random.shuffle(rlabels)
+            mapping = {v: k for v, k in enumerate(rlabels)}
+            dag = nx.relabel_nodes(dag,mapping)
+            # Ensure that all other "numbers" are included
+            for i in rlabels:
+                if i not in dag.nodes():
+                    dag.add_node(i)
+            # Now, label the nodes
+            dag = add_labels(network=dag,nodes=nodes)
+            # Not all nodes will be represented in the DAG, so ensure that
+            # all elements of list nodes are added in the network
+            diff = list(set(nodes)-set(dag.nodes()))
+            dag.add_nodes_from(diff)
+            return dag
+
+def random_2dag(nodes, edge_prob=None):
+    """
+    Generates a random dynamic acyclic graph representing a "transition network"
+    in a dynamic probabilistic network (following [Friedman, Murphy & Russel,
+    1998]). The nodes are cloned and converted into tuples as follows:
+
+        ['X1','X2','X3',...] becomes [('X1',0),('X2',0),('X3',0),
+        ...,('X1',1),('X2',1),('X3',1)].
+
+    For the second set, ('Xi',1), a random directed graph was generated using
+    the random_dag() function above. All possible edges from ('Xi',0) to
+    ('Xi',1) are considered and added to the network with probability edge_prob.
+    This will ensure that past nodes does not have parents (the initial
+    networks will represent this).
+
+    Parameters
+    ----------
+    nodes: list of nodes for the DAGs
+        A list of the node names that the generated DAGs should have. These
+        nodes are cloned and converted into tuples.
+
+    edge_prob: probability of any edge existing (optional)
+        If not set, will draw a random number from 0 to 1.
+
+    Returns
+    -------
+    dag: A random acyclic nx.DiGraph object
+
+    """
+    # Set parameters
+    if edge_prob == None:
+        edge_prob = random.random() # Probability of edge creation
+    # Creates tuple (Var,0), (Var,1) for nodes to indicate two time periods
+    nodes0, nodes1 = [], []
+    for node in nodes:
+        nodes0.append((node,0))
+        nodes1.append((node,1))
+    # Creates an initial
+    dag0 = nx.DiGraph()
+    dag0.add_nodes_from(nodes0)
+    dag1 = random_dag(nodes=nodes1,edge_prob=edge_prob)
+    #dag1 = nx.DiGraph()
+    #dag1.add_nodes_from(nodes1)
+    dag_new = nx.compose(dag0,dag1)
+    # Generate all possible combinations of (Var,0)->(Var,1), but add
+    # to dag only with probability edge_prob
+    for element in itertools.product(nodes0,nodes1):
+        if random.random()<edge_prob:
+            dag_new.add_edge(element[0],element[1])
+    return dag_new
+
+def random_normal_weights(network, mu=0, sigma=1):
+    """
+    Assigns normally distributed random weights of mean mu and variance sigma
+    to the network edges.
+
+    Parameters
+    ----------
+    network: An nx.DiGraph() object
+
+    mu: Mean
+
+    sigma:  Standard deviation
+
+    """
+
+    weights = iter(np.random.normal(mu, sigma, len(network.edges())))
+    for edge in network.edges():
+        network[edge[0]][edge[1]]['weight'] = next(weights)
+    #return network
+
+def sigmoid_binary_cpds(network):
+    """
+    Creates a list of CPDs by applying the sigmoid function to the weights
+    of a network with nodes of binary state.
+
+    Parameters
+    ----------
+    network: An nx.DiGraph() object
+
+    Returns
+    -------
+    cpds: a list of objects of type TabularCPD containing the probability
+        distribution of nodes based on the combination of values of their
+        parent nodes.
+
+    """
+
+    cpds = []
+    for node in network.nodes():
+        parents = list(network.predecessors(node))
+        comb = 2**len(parents)
+        table = np.zeros(comb)
+        up = comb*2
+        for i in range(0,comb):
+            c = format(i+up, '#0'+str(len(parents))+'b')[4:]
+            sum = 0
+            for j in range(0,len(c)):
+                weight = network[parents[j]][node]['weight']
+                #print(parents[j]+"-"+str(c[j])+"-"+str(weight))
+                sum += weight*int(c[j])
+            table[i] = 1/(1+math.exp(-sum))
+        cpd_table = [table, 1-table]
+        cpd = TabularCPD(node,2,cpd_table,evidence=parents,
+            evidence_card=[2]*len(parents))
+        cpds.append(cpd)
+    return cpds
+
+'''
+
+Functions on DAG encodings
+
+'''
 
 def encode(dag, nodes):
     """
@@ -309,7 +434,7 @@ def repair_code(code, nodes):
                 #    network.remove_edge(edge[1],edge[0])
 
     # Ensure DAG
-    sorted_mutual = sorted(mutual.items(), key=lambda x:x[1])
+    sorted_mutual = sorted(_mutual.items(), key=lambda x:x[1])
     for mi in sorted_mutual:
         if nx.is_directed_acyclic_graph(network):
             break
@@ -350,7 +475,7 @@ def improve_code(code, nodes):
     model = BayesianModel()
     model.add_nodes_from(sorted(network.nodes()))
     model.add_edges_from(sorted(network.edges()))
-    est = HillClimbSearch(scoring_method.data, scoring_method=scoring_method)
+    est = HillClimbSearch(_scoring_method.data, scoring_method=_scoring_method)
     best_model = est.estimate(start=model)
     new_code = list(encode(best_model,nodes))
     #code[:] = new_code
@@ -360,13 +485,7 @@ def score_code(code):
     """
     Computes a score to measure how well the given `BayesianModel`, constructed
     from the DAG structure represented by the code, fits to the data as
-    contained in the scoring method. To avoid computing scores for structures
-    encountered before, all scores are saved in a dictionary in which the
-    key is a string representation of the code (Python dict function is
-    optimized for string keys; see
-    http://lewk.org/blog/python-dictionary-optimizations for more details)
-    and the value is the score. The dictionary is checked first before
-    computing the score via the scoring method.
+    contained in the scoring method.
 
     Parameters
     ----------
@@ -379,129 +498,27 @@ def score_code(code):
         by the code
 
     """
-    code_string = ''.join(str(x) for x in code)
-    if code_string in score_db:
-        score = score_db[code_string]
-    else:
-        #start = time.time()
-        #repair_code(code) # repair first
-        nodes = list(scoring_method.state_names)
-        network = decode(code,nodes)
-        labeded_network = add_labels(network=network,nodes=nodes)
-        model = BayesianModel()
-        model.add_nodes_from(sorted(labeded_network.nodes()))
-        model.add_edges_from(sorted(labeded_network.edges()))
-        score = scoring_method.score(model)
-        score_db[code_string] = score
-        #end = time.time()
-        '''
-        temp_print(
-            "PID "+"{:7.0f}".format(os.getpid())+
-            ", Edges "+"{:3.0f}".format(len(list(labeded_network.edges())))+
-            ", Time "+"{:7.3f}".format(end-start)+" : "
-            +"{:10.10f}".format(score)
-            #+str(score)
-            +"\t\t"
-        )
-        '''
+    #start = time.time()
+    #repair_code(code) # repair first
+    nodes = list(_scoring_method.state_names)
+    network = decode(code,nodes)
+    labeded_network = add_labels(network=network,nodes=nodes)
+    model = BayesianModel()
+    model.add_nodes_from(sorted(labeded_network.nodes()))
+    model.add_edges_from(sorted(labeded_network.edges()))
+    score = _scoring_method.score(model)
+    #end = time.time()
+    '''
+    temp_print(
+        "PID "+"{:7.0f}".format(os.getpid())+
+        ", Edges "+"{:3.0f}".format(len(list(labeded_network.edges())))+
+        ", Time "+"{:7.3f}".format(end-start)+" : "
+        +"{:10.10f}".format(score)
+        #+str(score)
+        +"\t\t"
+    )
+    '''
     return score
-
-def random_dag(nodes, edge_prob=None):
-    """
-    Generates a random directed acyclic graph using the gnp_random_graph()
-    creator (implementing an Erdős–Rényi graph) and only keeping edges that
-    point from lower indices to higher. Code inspired by and modified
-    from: stackoverflow.com/q/13543069.
-
-    The nodes of the random DAG are then relabeled based on the nodes
-    parameter.
-
-    Parameters
-    ----------
-    nodes: list of nodes for the DAGs
-        A list of the node names that the generated DAGs should have.
-
-    edge_prob: probability of any edge existing (optional)
-        If not set, will draw a random number from 0 to 1.
-
-    Returns
-    -------
-    dag: A random acyclic nx.DiGraph object
-    """
-    if edge_prob == None:
-        edge_prob = random.random() # Probability of edge creation
-    while True:
-        g = nx.fast_gnp_random_graph(len(nodes),edge_prob,directed=True)
-        dag = nx.DiGraph([(u,v,{'weight':1}) for (u,v) in g.edges() if u<v])
-        #if nx.is_directed_acyclic_graph(dag) and len(dag.edges())>0:
-        if nx.is_directed_acyclic_graph(dag):
-            rlabels = list(range(0,len(nodes)))
-            # Ensure numbering is randomized to remove bias due to order of nodes
-            random.shuffle(rlabels)
-            mapping = {v: k for v, k in enumerate(rlabels)}
-            dag = nx.relabel_nodes(dag,mapping)
-            # Ensure that all other "numbers" are included
-            for i in rlabels:
-                if i not in dag.nodes():
-                    dag.add_node(i)
-            # Now, label the nodes
-            dag = add_labels(network=dag,nodes=nodes)
-            # Not all nodes will be represented in the DAG, so ensure that
-            # all elements of list nodes are added in the network
-            diff = list(set(nodes)-set(dag.nodes()))
-            dag.add_nodes_from(diff)
-            return dag
-
-def random_2dag(nodes, edge_prob=None):
-    """
-    Generates a random dynamic acyclic graph representing a "transition network"
-    in a dynamic probabilistic network (following [Friedman, Murphy & Russel,
-    1998]). The nodes are cloned and converted into tuples as follows:
-
-        ['X1','X2','X3',...] becomes [('X1',0),('X2',0),('X3',0),
-        ...,('X1',1),('X2',1),('X3',1)].
-
-    For the second set, ('Xi',1), a random directed graph was generated using
-    the random_dag() function above. All possible edges from ('Xi',0) to
-    ('Xi',1) are considered and added to the network with probability edge_prob.
-    This will ensure that past nodes does not have parents (the initial
-    networks will represent this).
-
-    Parameters
-    ----------
-    nodes: list of nodes for the DAGs
-        A list of the node names that the generated DAGs should have. These
-        nodes are cloned and converted into tuples.
-
-    edge_prob: probability of any edge existing (optional)
-        If not set, will draw a random number from 0 to 1.
-
-    Returns
-    -------
-    dag: A random acyclic nx.DiGraph object
-
-    """
-    # Set parameters
-    if edge_prob == None:
-        edge_prob = random.random() # Probability of edge creation
-    # Creates tuple (Var,0), (Var,1) for nodes to indicate two time periods
-    nodes0, nodes1 = [], []
-    for node in nodes:
-        nodes0.append((node,0))
-        nodes1.append((node,1))
-    # Creates an initial
-    dag0 = nx.DiGraph()
-    dag0.add_nodes_from(nodes0)
-    dag1 = random_dag(nodes=nodes1,edge_prob=edge_prob)
-    #dag1 = nx.DiGraph()
-    #dag1.add_nodes_from(nodes1)
-    dag_new = nx.compose(dag0,dag1)
-    # Generate all possible combinations of (Var,0)->(Var,1), but add
-    # to dag only with probability edge_prob
-    for element in itertools.product(nodes0,nodes1):
-        if random.random()<edge_prob:
-            dag_new.add_edge(element[0],element[1])
-    return dag_new
 
 def random_code(nodes):
     """
@@ -567,6 +584,8 @@ def random_codes(n):
 
 '''
 
+Functions on DAG encodings (multiprocessing)
+
 Multiprocessing way of generating an initial pool of unique random codes.
 This is not necessary if user opts to use random_codes() function above,
 but this is very useful if generating more than 10,000 codes, especially
@@ -575,6 +594,7 @@ is unique from the list of random codes you already produced.
 
 '''
 
+# Global Values
 init_codes = [] # unique codes stored here, accessible by multiple processes
 
 def init_random_codes_mp(_init_codes):
@@ -633,7 +653,7 @@ def random_codes_mp(n):
         with elements from {0,1,2}, representing a network (nx.DiGraph() object)
 
     """
-    nodes = list(scoring_method.state_names)
+    nodes = list(_scoring_method.state_names)
     num_all = 2**(len(nodes)*(len(nodes)-1)) # number of all unique dags
     l = n if n<num_all else num_all
     pool = mp.Pool(
@@ -646,66 +666,10 @@ def random_codes_mp(n):
 
 '''
 
-Bayesian models
+Functions on BayesianModels
+NOTE: Review detuple/retuple.
 
 '''
-
-def random_normal_weights(network, mu=0, sigma=1):
-    """
-    Assigns normally distributed random weights of mean mu and variance sigma
-    to the network edges.
-
-    Parameters
-    ----------
-    network: An nx.DiGraph() object
-
-    mu: Mean
-
-    sigma:  Standard deviation
-
-    """
-
-    weights = iter(np.random.normal(mu, sigma, len(network.edges())))
-    for edge in network.edges():
-        network[edge[0]][edge[1]]['weight'] = next(weights)
-    #return network
-
-def sigmoid_binary_cpds(network):
-    """
-    Creates a list of CPDs by applying the sigmoid function to the weights
-    of a network with nodes of binary state.
-
-    Parameters
-    ----------
-    network: An nx.DiGraph() object
-
-    Returns
-    -------
-    cpds: a list of objects of type TabularCPD containing the probability
-        distribution of nodes based on the combination of values of their
-        parent nodes.
-
-    """
-
-    cpds = []
-    for node in network.nodes():
-        parents = list(network.predecessors(node))
-        comb = 2**len(parents)
-        table = np.zeros(comb)
-        up = comb*2
-        for i in range(0,comb):
-            c = format(i+up, '#0'+str(len(parents))+'b')[4:]
-            sum = 0
-            for j in range(0,len(c)):
-                weight = network[parents[j]][node]['weight']
-                #print(parents[j]+"-"+str(c[j])+"-"+str(weight))
-                sum += weight*int(c[j])
-            table[i] = 1/(1+math.exp(-sum))
-        cpd_table = [table, 1-table]
-        cpd = TabularCPD(node,2,cpd_table,evidence=parents,
-            evidence_card=[2]*len(parents))
-        cpds.append(cpd)
-    return cpds
 
 def create_BayesianModel(network, cpds=None, data=None, prior_type='BDeu', equivalent_sample_size=5, pseudo_counts=None):
     """
@@ -767,7 +731,7 @@ def create_BayesianModel(network, cpds=None, data=None, prior_type='BDeu', equiv
             model.add_cpds(param)
     return model
 
-def unroll_DBN(prior_BN, transition_BN, T):
+def unroll_BayesianModel(prior_BN, transition_BN, T):
     """
     "Unrolls" a prior BN and a transition BN into a T-period DBN.
     Following (Friedman, Murphy & Russel, 1998), a DBN defined by a pair of
@@ -843,9 +807,122 @@ def unroll_DBN(prior_BN, transition_BN, T):
 
     return dbn
 
+def detuple_BayesianModel(model):
+    new_model = BayesianModel()
+    for node in model.nodes():
+        new_model.add_node(node[0]+'_'+str(node[1]))
+    for edge in model.edges():
+        x = edge[0][0]+'_'+str(edge[0][1])
+        y = edge[1][0]+'_'+str(edge[1][1])
+        new_model.add_edge(x, y)
+    for cpd in model.get_cpds():
+        new_variables = [x[0]+'_'+str(x[1]) for x in cpd.variables]
+        evidence = new_variables[1:] if len(new_variables)>1 else None
+        evidence_card = cpd.cardinality[1:] if len(new_variables)>1 else None
+        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
+             evidence=evidence, evidence_card=evidence_card)
+        new_model.add_cpds(new_cpd)
+    return new_model
+
+def retuple_BayesianModel(model):
+    new_model = BayesianModel()
+    for node in model.nodes():
+        new_model.add_node((node.split('_')[0],int(node.split('_')[1])))
+    for edge in model.edges():
+        x = (edge[0].split('_')[0],int(edge[0].split('_')[1]))
+        y = (edge[1].split('_')[0],int(edge[1].split('_')[1]))
+        new_model.add_edge(x, y)
+    for cpd in model.get_cpds():
+        new_variables = [(x.split('_')[0],int(x.split('_')[1])) for x in cpd.variables]
+        evidence = new_variables[1:] if len(new_variables)>1 else None
+        evidence_card = cpd.cardinality[1:] if len(new_variables)>1 else None
+        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
+             evidence=evidence, evidence_card=evidence_card)
+        new_model.add_cpds(new_cpd)
+    return new_model
+
+def report_BayesianModel(model, print_nodes=True, print_edges=True, print_cpds=True, viz_model=True):
+    """
+    Reports on a BayesianModel object by printing the nodes, edges, and
+    conditional probability distributions, as well as visualizing the model.
+
+    Parameters
+    ----------
+    model: A pgmpy BayesianModel object
+
+    print_nodes:  If false, then the nodes will not be printed. (optional)
+
+    print_edges: If false, then the edges will be not printed. (optional)
+
+    print_cpds: If false, then the conditional probability distributions will
+        not be not printed. (optional)
+
+    viz_model: If false, then the network will not be visualized (optional)
+
+    """
+
+    print("Model --------------------")
+    if print_nodes:
+        print("Nodes: ")
+        print(list(model.nodes()))
+    if print_edges:
+        print("Edges: ")
+        pprint(list(model.edges()))
+        '''
+        for e in list(nx.topological_sort(nx.line_graph(model))):
+            print("((%r,0),(%r,0))" % (e[0],e[1]) +
+                str(model.get_edge_data(e[0],e[1])))
+        for e in list(nx.topological_sort(nx.line_graph(model))):
+            print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) +
+                str(g2_model.get_edge_data(e[0],e[1])))
+        '''
+    if print_cpds and len(list(model.nodes()))<6:
+        print("Conditional Probability Tables: ")
+        for cpd in model.get_cpds():
+            print(cpd)
+    print("--------------------------")
+    if viz_model:
+        pos = nx.shell_layout(model)
+        #pos = nx.drawing.nx_agraph.graphviz_layout(model)
+        nx.draw(model, pos, with_labels=True, arrows=True)
+        #plt.ion()
+        plt.show(block=False)
+
+def compare_BayesianModels(model1, model2, scoring_method=None):
+    """
+    Compares two BayesianModel objects by checking if they are equivalent,
+    computing for the edit distance of the underlying DAG, moralizing the
+    graphs and checking if they are equivalent, computing for the edit distance
+    of the moralized graphs, and comparing the structure scores of the two
+    using pgmpy's StructureScore object (either K2Score, BdeuScore, BicScore).
+
+    Parameters
+    ----------
+    model1: A pgmpy BayesianModel object
+
+    model2: A pgmpy BayesianModel object
+
+    scoring_method: Instance of a `StructureScore`-subclass
+        An instance of `K2Score`, `BdeuScore`, or `BicScore`.
+
+    """
+    print("Is equivalent?: " + str(model1.is_iequivalent(model2)))
+    distance = nx.graph_edit_distance(model1, model2)
+    print("Edit distance of graphs: "+str(distance))
+    model1_m = model1.moralize()
+    model2_m = model2.moralize()
+    distance = nx.graph_edit_distance(model1_m, model2_m)
+    print("Edit distance of moralized graphs: "+str(distance))
+    if scoring_method is not None:
+        score1 = scoring_method.score(model1)
+        score2 = scoring_method.score(model2)
+        print("Score of model 1: "+str(score1))
+        print("Score of model 2: "+str(score2))
+        print("Difference of scores: "+str(score1-score2))
+
 '''
 
-Other functions
+Functions on data
 
 '''
 
@@ -927,124 +1004,101 @@ def wide_data(dynamic_data,T):
     dynamic_data.drop(cols, axis=1, inplace=True)
     return dynamic_data
 
-def detuple_map(obj):
-    return {(var[0],var[1]):var[0]+'_'+str(var[1]) for var in list(obj)}
+'''
 
-def retuple_map(obj):
-    return {var:(var.split('_')[0],int(var.split('_')[1])) for var in list(obj)}
+DEAP functions
 
-def detuple_BayesianModel(model):
-    new_model = BayesianModel()
-    for node in model.nodes():
-        new_model.add_node(node[0]+'_'+str(node[1]))
-    for edge in model.edges():
-        x = edge[0][0]+'_'+str(edge[0][1])
-        y = edge[1][0]+'_'+str(edge[1][1])
-        new_model.add_edge(x, y)
-    for cpd in model.get_cpds():
-        new_variables = [x[0]+'_'+str(x[1]) for x in cpd.variables]
-        evidence = new_variables[1:] if len(new_variables)>1 else None
-        evidence_card = cpd.cardinality[1:] if len(new_variables)>1 else None
-        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
-             evidence=evidence, evidence_card=evidence_card)
-        new_model.add_cpds(new_cpd)
-    return new_model
-
-def retuple_BayesianModel(model):
-    new_model = BayesianModel()
-    for node in model.nodes():
-        new_model.add_node((node.split('_')[0],int(node.split('_')[1])))
-    for edge in model.edges():
-        x = (edge[0].split('_')[0],int(edge[0].split('_')[1]))
-        y = (edge[1].split('_')[0],int(edge[1].split('_')[1]))
-        new_model.add_edge(x, y)
-    for cpd in model.get_cpds():
-        new_variables = [(x.split('_')[0],int(x.split('_')[1])) for x in cpd.variables]
-        evidence = new_variables[1:] if len(new_variables)>1 else None
-        evidence_card = cpd.cardinality[1:] if len(new_variables)>1 else None
-        new_cpd = TabularCPD(new_variables[0], cpd.variable_card, cpd.get_values(),
-             evidence=evidence, evidence_card=evidence_card)
-        new_model.add_cpds(new_cpd)
-    return new_model
+NOTE: Consider absorbing set_scoring_method to setup_toolbox,
+delinking fill_mutual from set_scoring_method
 
 '''
 
-Functions on Models
+# Global Values
+_mutual = {} # mutual information
+_scoring_method = None
+_score_db = {}
 
-'''
+def fast_score_code(code):
+    """
+    To avoid computing scores for structures encountered before, all scores
+    are saved in a dictionary in which the key is a string representation of
+    the code (Python dict function is optimized for string keys; see
+    http://lewk.org/blog/python-dictionary-optimizations for more details)
+    and the value is the score. The dictionary is checked first before
+    computing the score via the scoring method.
 
-def print_model(model, print_nodes=True, print_edges=True, print_cpds=True, viz_model=True):
-    print("Model --------------------")
-    if print_nodes:
-        print("Nodes: ")
-        print(list(model.nodes()))
-    if print_edges:
-        print("Edges: ")
-        pprint(list(model.edges()))
-        '''
-        for e in list(nx.topological_sort(nx.line_graph(model))):
-            print("((%r,0),(%r,0))" % (e[0],e[1]) +
-                str(model.get_edge_data(e[0],e[1])))
-        for e in list(nx.topological_sort(nx.line_graph(model))):
-            print("((%r,%r),(%r,%r))" % (e[0][0],e[0][1],e[1][0],e[1][1]) +
-                str(g2_model.get_edge_data(e[0],e[1])))
-        '''
-    if print_cpds and len(list(model.nodes()))<6:
-        print("Conditional Probability Tables: ")
-        for cpd in model.get_cpds():
-            print(cpd)
-    print("--------------------------")
-    if viz_model:
-        pos = nx.shell_layout(model)
-        #pos = nx.drawing.nx_agraph.graphviz_layout(model)
-        nx.draw(model, pos, with_labels=True, arrows=True)
-        #plt.ion()
-        plt.show(block=False)
+    Parameters
+    ----------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of a Bayesian Network
 
-def report_model(model, scoring_method=None):
-    '''
-    pos = nx.spectral_layout(model)
-    #pos = nx.drawing.nx_agraph.graphviz_layout(model)
-    nx.draw(model, pos, with_labels=True, arrows=True)
-    plt.show(block=False)
-    '''
-    print(sorted(model.nodes()))
-    pprint(sorted(model.edges()))
-    print("Best Genotype : "+''.join(str(x) for x in encode(model,nodes=sorted(model.nodes()))))
-    score = BdeuScore(data, equivalent_sample_size=ESS).score(model)
-    print("Bdeu Score : "+str(score))
-    score = BicScore(data).score(model)
-    print("Bic Score : "+str(score))
-    score = K2Score(data).score(model)
-    print("K2 Score : "+str(score))
+    Returns
+    -------
+    score: Float object representing the score of the structure represented
+        by the code
 
-def compare_models(model1, model2, scoring_method=None):
-    print("Is equivalent?: " + str(model1.is_iequivalent(model2)))
-    distance = nx.graph_edit_distance(model1.moralize(), model2.moralize())
-    print("Edit distance : "+str(distance))
-    if scoring_method is not None:
-        score1 = scoring_method.score(model1)
-        score2 = scoring_method.score(model2)
-        print("Score of model 1: "+str(score1))
-        print("Score of model 2: "+str(score2))
-        print("Difference of scores: "+str(score1-score2))
+    """
+    code_string = ''.join(str(x) for x in code)
+    if code_string in _score_db:
+        score = _score_db[code_string]
+    else:
+        score = score_code(code)
+        _score_db[code_string] = score
+    return score
 
-'''
+def fill_mutual(data):
+    """
+    Generates a table containing a list of mutual information for all variables
+    pairs in the parameter data in order to avoid recomputation. The table is
+    saved in global variable "mutual".
 
-DEAP Functions
+    Parameters
+    ----------
+    data: A Pandas DataFrame object with specified columns, which will serve
+        as variables
 
-'''
+    """
+    global _mutual
+    variables = data.columns.values.tolist()
+    for x in variables:
+        for y in variables:
+            _x = data[x].tolist()
+            _y = data[y].tolist()
+            _mutual[x+","+y] = mutual_info_score(_x,_y)
 
-def init_deap_pool(_scoring_method, _score_db, _mutual):
+def set_scoring_method(scoring_method):
+    """
+    Sets the global variable for the preferred scoring method, selected from
+    BDeu (Bayesian Dirichlet Equivalent with Uniform Priors), Bayesian
+    Information Criterion (BIC), and K2 Score. The Pandas
+    DataFrame object is now within the scoring_method, and in the case of
+    BdeuScore, the ESS (equivalent Sample size).
+
+    Since the scoring method also contains the DataFrame, fill_mutual is also
+    called to create the mutual information table for each variable using
+    _scoring_method.data.
+
+    Parameters
+    ----------
+
+    scoring_method: Instance of a `StructureScore`-subclass
+        An instance of `K2Score`, `BdeuScore`, or `BicScore`.
+
+    """
+    global _scoring_method
+    _scoring_method = scoring_method
+    fill_mutual(scoring_method.data)
+
+def init_deap_pool(scoring_method, score_db, mutual):
     """
     Ensures that multiple processes can access scoring_method, score_db, and
     mutual in pool-map.
 
     """
-    global scoring_method, mutual, score_db
-    scoring_method = _scoring_method
-    score_db = _score_db
-    mutual = _mutual
+    global _scoring_method, _mutual, _score_db
+    _scoring_method = scoring_method
+    _score_db = score_db
+    _mutual = mutual
 
 def setup_stats():
     """
@@ -1081,7 +1135,7 @@ def setup_toolbox():
     pool = mp.Pool(
         processes=cores,
         initializer=init_deap_pool,
-        initargs=(scoring_method, score_db, mutual)
+        initargs=(_scoring_method, _score_db, _mutual)
     )
     toolbox.register("map", pool.map)
 
@@ -1090,8 +1144,8 @@ def setup_toolbox():
     toolbox.register("mutate", tools.mutUniformInt, low=0, up=2, indpb=0.1) # Mutation operator
 
     # Custom functions
-    nodes = list(scoring_method.state_names)
-    toolbox.register("evaluate", score_code) # Objective function
+    nodes = list(_scoring_method.state_names)
+    toolbox.register("evaluate", fast_score_code) # Objective function
     toolbox.register("repair", repair_code, nodes=nodes) # Repair operator
     toolbox.register("improve", improve_code, nodes=nodes) # Hill climbing operator
 
@@ -1251,7 +1305,7 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000):
 
     best_ind = tools.selBest(population, 1)[0]
     print("Best individual is %s, %s" % (''.join(str(x) for x in best_ind), best_ind.fitness.values))
-    best_network = decode(best_ind,list(scoring_method.state_names))
+    best_network = decode(best_ind,list(_scoring_method.state_names))
 
     first_node = list(best_network.nodes())[0]
     if type(first_node) is not tuple and '_' not in first_node:
@@ -1260,7 +1314,7 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000):
         final_best_ind = creator.Individual(imp_best_ind)
         final_best_ind.fitness.values = [toolbox.evaluate(final_best_ind)]
         print("Improved Best individual is %s, %s" % (''.join(str(x) for x in final_best_ind), final_best_ind.fitness.values))
-        best_network = decode(final_best_ind,list(scoring_method.state_names))
+        best_network = decode(final_best_ind,list(_scoring_method.state_names))
     else:
         best_network = nx.relabel_nodes(best_network, retuple_map(best_network))
 
@@ -1269,6 +1323,11 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000):
     print("Time: "+"{:7.3f}".format(time.time()-start))
     return best_network
 
+'''
+
+Main function
+
+'''
 def main():
 
     #load_data("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
@@ -1295,19 +1354,19 @@ def main():
     random_normal_weights(g1, sigma=2)
     cpds = sigmoid_binary_cpds(g1)
     g1_model = create_BayesianModel(g1,cpds=cpds)
-    print_model(g1_model)
+    report_BayesianModel(g1_model)
 
     print("Transition Network")
     g2 = random_2dag(nodes=nodes,edge_prob=prob)
     random_normal_weights(g2, sigma=2)
     cpds = sigmoid_binary_cpds(g2)
     g2_model = create_BayesianModel(g2,cpds=cpds)
-    print_model(g2_model)
+    report_BayesianModel(g2_model)
 
     print("Dynamic Bayesian Network")
     T = int(input("How many time periods to unroll?: "))
-    g3_model = unroll_DBN(g1_model,g2_model,T)
-    print_model(g3_model)
+    g3_model = unroll_BayesianModel(g1_model,g2_model,T)
+    report_BayesianModel(g3_model)
 
     '''
     Sampling
@@ -1338,12 +1397,11 @@ def main():
     creator.create("Individual", list, fitness=creator.FitnessMax)
     stats = setup_stats()
 
+    ESS = 10 # equivalent sample size
+
     print("--------------------------------------------------------------")
     print("Creating prior network")
     print(static_data.head())
-
-    ESS = 10 # equivalent sample size
-
     prior_method = BdeuScore(static_data,equivalent_sample_size=ESS)
     #prior_method = BicScore(static_data)
     #prior_method = K2Score(static_data)
@@ -1354,10 +1412,10 @@ def main():
     #prior_BN = create_BayesianModel(prior, data=static_data, prior_type='K2')
 
     print("Learned Prior Model: ")
-    print_model(prior_BN)
+    report_BayesianModel(prior_BN)
     print("Original Prior Model: ")
-    print_model(g1_model)
-    compare_models(prior_BN, g1_model, scoring_method=prior_method)
+    report_BayesianModel(g1_model)
+    compare_BayesianModels(prior_BN, g1_model, scoring_method=prior_method)
 
     writer = XMLBIFWriter(prior_BN)
     writer.write_xmlbif(filename=path+'\\prior_BN.xmlbif')
@@ -1380,28 +1438,10 @@ def main():
     transition_BN = retuple_BayesianModel(transition_BN)
 
     print("Learned Transition Model: ")
-    print_model(transition_BN)
+    report_BayesianModel(transition_BN)
     print("Original Transition Model: ")
-    print_model(g2_model)
-    compare_models(
-        detuple_BayesianModel(transition_BN),
-        detuple_BayesianModel(g2_model),
-        scoring_method=transition_method
-    )
-
-    print("--------------------------------------------------------------")
-    print("Original Model (Prior)")
-    print_model(g1_model, print_cpds=False, viz_model=False)
-    print("Learned Model (Prior)")
-    print_model(prior_BN, print_cpds=False, viz_model=False)
-    compare_models(prior_BN, g1_model, scoring_method=prior_method)
-
-    print("--------------------------------------------------------------")
-    print("Original Model (Transition)")
-    print_model(g2_model, print_cpds=False, viz_model=False)
-    print("Learned Model (Transition)")
-    print_model(transition_BN, print_cpds=False, viz_model=False)
-    compare_models(
+    report_BayesianModel(g2_model)
+    compare_BayesianModels(
         detuple_BayesianModel(transition_BN),
         detuple_BayesianModel(g2_model),
         scoring_method=transition_method
@@ -1410,11 +1450,29 @@ def main():
     writer = XMLBIFWriter(detuple_BayesianModel(transition_BN))
     writer.write_xmlbif(filename=path+'\\transition_BN.xmlbif')
 
+    print("-----Summary report-------------------------------------------")
+    print("Original Model (Prior)")
+    report_BayesianModel(g1_model, print_cpds=False, viz_model=False)
+    print("Learned Model (Prior)")
+    report_BayesianModel(prior_BN, print_cpds=False, viz_model=False)
+    compare_BayesianModels(prior_BN, g1_model, scoring_method=prior_method)
+
+    print("-----Summary report-------------------------------------------")
+    print("Original Model (Transition)")
+    report_BayesianModel(g2_model, print_cpds=False, viz_model=False)
+    print("Learned Model (Transition)")
+    report_BayesianModel(transition_BN, print_cpds=False, viz_model=False)
+    compare_BayesianModels(
+        detuple_BayesianModel(transition_BN),
+        detuple_BayesianModel(g2_model),
+        scoring_method=transition_method
+    )
+
     print("--------------------------------------------------------------")
     print("Connecting two networks to produce dynamic bayesian network")
     unroll_periods = input("How many periods to unroll: ")
-    tbn = unroll_DBN(prior_BN,transition_BN,int(unroll_periods))
-    print_model(tbn, print_cpds=False)
+    tbn = unroll_BayesianModel(prior_BN,transition_BN,int(unroll_periods))
+    report_BayesianModel(tbn, print_cpds=False)
     writer = XMLBIFWriter(detuple_BayesianModel(tbn))
     writer.write_xmlbif(filename=path+'\\tbn.xmlbif')
 
