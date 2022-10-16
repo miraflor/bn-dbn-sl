@@ -5,28 +5,18 @@
 
 import pandas as pd
 import evolutionary_search as es
-import dag_functions as df
+import dag_functions as dag
 import bn_functions as bf
-
-import time, itertools
+import time
 
 from pgmpy.sampling import BayesianModelSampling
-from pgmpy.estimators import BDeuScore, HillClimbSearch, K2Score, BicScore
-from sklearn.metrics import mutual_info_score
-
-path = 'C:\\Users\\James Matthew\\Documents\\thesis\\bn_ga'
-
-def create_MI_layout(vars, network, data):
-    for x in vars:
-        for y in vars:
-            if x != y and network.has_edge(x, y):
-                _x = data[x].tolist()
-                _y = data[y].tolist()
-                network[x][y]['weight'] = mutual_info_score(_x,_y)
-    pos = nx.spring_layout(network, weight='weight')
-    return pos
+from pgmpy.estimators import BDeuScore, K2Score, BicScore
+from pgmpy.estimators import TreeSearch, HillClimbSearch, MmhcEstimator 
+from pgmpy.factors.discrete import State
 
 def main():
+
+    path = 'C:\\Users\\James Matthew\\Documents\\thesis\\bn_ga_lat'
 
     #load_data("C:\\Users\\James Matthew\\Documents\\coral_bn.csv")
     #load_data("coral_bn_small.csv")
@@ -35,8 +25,8 @@ def main():
     #load_data("econ_.csv")
     #load_data("data_bn.csv")
 
-    load_data = input("Load data? Y/N: ")
-    #load_data = "N"
+    #load_data = input("Load data? Y/N: ")
+    load_data = "N"
 
     if load_data == "Y":
         #samples = pd.read_csv("econ_simple.csv") ###
@@ -45,21 +35,23 @@ def main():
         #samples = pd.read_csv("econ___.csv")
         #samples = pd.read_csv("econ____.csv")
         #samples = pd.read_csv("cph.csv")
-        samples = pd.read_csv("cph_small.csv")
+        samples = pd.read_csv(path+"\\cph_small.csv")
 
     else:
-        var_num = int(input("How many variables?: "))
-        #var_num = 5
+        #var_num = int(input("How many variables?: "))
+        var_num = 5
 
         nodes = []
         for i in range(0,var_num):
             nodes.append("X"+str(i))
+
         #nodes = list('A')
-        periods = [0,1]
-        nodes_dynamic = list(itertools.product(nodes, periods))
+        #periods = [0,1]
+        #nodes_dynamic = list(itertools.product(nodes, periods))
+
         prob = 0.5
         print("Network")
-        g1 = df.random_dag(nodes=nodes, edge_prob=prob, with_weights=True, sigma=2)        
+        g1 = dag.random_dag(nodes=nodes, edge_prob=prob, with_weights=True, sigma=2)
         g1_model = bf.create_BayesianNetwork(g1)
         bf.report_BayesianNetwork(g1_model)
 
@@ -79,11 +71,9 @@ def main():
     print("--------------------------------------------------------------")
 
     ESS = 10 # equivalent sample size
-    method = BDeuScore(samples,equivalent_sample_size=ESS)
+    method = BDeuScore(samples, equivalent_sample_size=ESS)
     #method = BicScore(samples)
     #method = K2Score(samples)
-
-    variables = samples.columns.values.tolist()
 
     '''
     # ---------- Hill Climbing -------------------------------------------
@@ -96,20 +86,27 @@ def main():
     #BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='K2')
     end_hc = time.time()
     print("Time "+"{:7.3f}".format(end_hc-start_hc))
-    pos = df.create_MI_layout(variables, learned, samples)
-    bf.visualize_BayesianNetwork(BN, pos)
-    bf.save_BayesianNetwork(path+'\\cph_hc.xmlbif', BN, pos)
-    if load_data == "N":
-        print("-----Summary report-------------------------------------------")
-        print("Original Model (HC)")
-        bf.report_BayesianNetwork(g1_model, print_cpds=False, viz_model=False)
-        print("Learned Model (HC)")
-        bf.report_BayesianNetwork(BN, print_cpds=False, viz_model=False)
-        compare_BayesianModels(BN, g1_model, scoring_method=method)
-        input()
+    bf.visualize_BayesianNetwork(BN, data=samples)
+    bf.save_BayesianNetwork('cph_hc.xmlbif', BN)
+    model_type = "HC"
     #'''
 
     #'''
+    # ---------- Chow-Liu Trees -----------------------------------------
+    print("Learning the network through Chow-Liu Algorithm")
+    start_cl = time.time()
+    estimator = TreeSearch(samples)
+    learned = estimator.estimate(estimator_type='chow-liu')
+    BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='BDeu', equivalent_sample_size=ESS)
+    #BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='K2')
+    end_cl = time.time()
+    print("Time "+"{:7.3f}".format(end_cl-start_cl))
+    bf.visualize_BayesianNetwork(BN, data=samples)
+    #bf.save_BayesianNetwork('cph_cl.xmlbif', BN)
+    model_type = "CL"
+    #'''
+
+    '''
     # ---------- Genetic Algorithm ---------------------------------------
     print("Learning the network through Genetic Algorithm")
     size = int(input("Population?: "))
@@ -120,58 +117,13 @@ def main():
     #BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='K2')
     end_ga = time.time()
     print("Time "+"{:7.3f}".format(end_ga-start_ga))
-    pos = df.create_MI_layout(variables, learned, samples)
-    bf.visualize_BayesianNetwork(BN, pos)
-    bf.save_BayesianNetwork(path+'\\cph_ga.xmlbif', BN, pos)
-    if load_data == "N":
-        print("-----Summary report-------------------------------------------")
-        print("Original Model (GA)")
-        bf.report_BayesianNetwork(g1_model, print_cpds=False, viz_model=False)
-        print("Learned Model (GA)")
-        bf.report_BayesianNetwork(BN, print_cpds=False, viz_model=False)
-        bf.compare_BayesianModels(BN, g1_model, scoring_method=method)
-        input()
-    #'''
-
-    '''
-    # ---------- Chow-Liu Trees -----------------------------------------
-    print("Learning the network through Chow-Liu Algorithm")
-    start_cl = time.time()
-    full_graph = nx.Graph()
-    for x in variables:
-        for y in variables:
-            if x != y and not full_graph.has_edge(x, y):
-                _x = samples[x].tolist()
-                _y = samples[y].tolist()
-                full_graph.add_edge(x, y, weight=mutual_info_score(_x,_y))
-    learned = nx.maximum_spanning_tree(full_graph)
-    nodes_bc = nx.betweenness_centrality(learned,weight='weight')
-    #nodes_bc = nx.closeness_centrality(learned)
-    #nodes_bc = nx.current_flow_closeness_centrality(learned)
-    #nodes_bc = nx.eigenvector_centrality(learned)
-    maximum = max(nodes_bc, key=nodes_bc.get)
-    print(maximum, nodes_bc[maximum])
-    learned = nx.bfs_tree(learned, maximum)
-    #learned = learned.reverse()
-    BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='BDeu', equivalent_sample_size=ESS)
-    #BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='K2')
-    end_cl = time.time()
-    print("Time "+"{:7.3f}".format(end_cl-start_cl))
-    pos = nx.spring_layout(learned, weight='weight')
-    bf.visualize_BayesianNetwork(BN, pos)
-    bf.save_BayesianNetwork(path+'\\cph_cl.xmlbif', BN, pos)
-    if load_data == "N":
-        print("-----Summary report-------------------------------------------")
-        print("Original Model (CL)")
-        bf.report_BayesianNetwork(g1_model, print_cpds=False, viz_model=False)
-        print("Learned Model (CL)")
-        bf.report_BayesianNetwork(BN, print_cpds=False, viz_model=False)
-        compare_BayesianModels(BN, g1_model, scoring_method=method)
-        input()
+    bf.visualize_BayesianNetwork(BN, data=samples)
+    bf.save_BayesianNetwork('cph_ga.xmlbif', BN)
+    model_type = "GA"
     #'''
 
     #BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='BDeu', equivalent_sample_size=ESS)
-    #bf.eport_BayesianNetwork(BN)
+    #bf.report_BayesianNetwork(BN)
 
     '''
     print("Improving")
@@ -180,16 +132,13 @@ def main():
     bf.report_BayesianNetwork(BN)
     '''
 
-
-    '''
     if load_data == "N":
         print("-----Summary report-------------------------------------------")
         print("Original Model")
         bf.report_BayesianNetwork(g1_model, print_cpds=False, viz_model=False)
-        print("Learned Model")
+        print("Learned Model ("+model_type+")")
         bf.report_BayesianNetwork(BN, print_cpds=False, viz_model=False)
         bf.compare_BayesianModels(BN, g1_model, scoring_method=method)
-    '''
 
     # Repeated Sampling
     intervals = 20
@@ -207,7 +156,6 @@ def main():
     #evidence4 = [State(var='Coastal', state=1), State(var='Traversed 2011', state=1)]
     #samples = inference.rejection_sample(evidence=evidence3, size=size, show_progress=False)
     #print(samples)
-
 
     if load_data == "Y":
         evidences =  pd.read_csv("evidence.csv")

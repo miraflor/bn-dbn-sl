@@ -142,7 +142,6 @@ def random_normal_weights(network, mu=0, sigma=1):
         network[edge[0]][edge[1]]['weight'] = next(weights)
     #return network
 
-
 def encode(dag, nodes):
     """
     Encodes a directed acyclic graph into a list of numbers 0, 1, 2 (ternary).
@@ -274,4 +273,3 @@ def random_code(nodes):
 
     """
     return encode(random_dag(nodes=nodes),nodes)
-    

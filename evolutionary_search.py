@@ -3,12 +3,12 @@
 @author: james_miraflor
 """
 
-import numpy as np, time, random, pprint, os, sys
+import numpy as np, time, random, sys, tqdm
 import networkx as nx, multiprocessing as mp
 
-import dag_functions as df
+import dag_functions as dag
 
-from deap import creator, tools, base, algorithms
+from deap import creator, tools, base
 from sklearn.metrics import mutual_info_score
 from pgmpy.models import BayesianNetwork
 from pgmpy.estimators import HillClimbSearch 
@@ -19,21 +19,9 @@ cores = mp.cpu_count()-2 # uses 5 cores
 
 # Global Values
 init_codes = [] # unique codes stored here, accessible by multiple processes
-
-def temp_print(string):
-    """
-    Temporarily prints a string.
-
-    Parameters
-    ----------
-    string: String to output
-
-    """
-    sys.stdout.write(string)
-    sys.stdout.flush()
-    sys.stdout.write('\r')
-    sys.stdout.flush()
-    sys.stdout.flush()
+_mutual = {} # mutual information, needed for the repair operator
+_scoring_method = None
+_score_db = {}
 
 def random_codes(n):
     """
@@ -65,13 +53,12 @@ def random_codes(n):
     max_iter = 5*num_all # to avoid too long a loop, limit iterations
     iter, init_codes = 0, []
     while len(init_codes)<n and len(init_codes)<num_all and iter<max_iter:
-        code = df.random_code(nodes)
+        code = dag.random_code(nodes)
         if code not in init_codes:
             init_codes.append(code)
-            #temp_print("Number of unique DAGS generated: %r" % len(init_codes))
+            #print("Number of unique DAGS generated: %r" % len(init_codes)) #progress
     l = n if n<num_all else num_all
     return init_codes[0:l]
-
 
 def random_code_mp(nodes):
     """
@@ -93,7 +80,7 @@ def random_code_mp(nodes):
     count = 0
     while True:
         count += 1
-        code = df.random_code(nodes)
+        code = dag.random_code(nodes)
         if code not in init_codes or count>2**(len(nodes)*(len(nodes)-1)):
             init_codes.append(code)
             return code
@@ -140,11 +127,6 @@ def init_random_codes_mp(_init_codes):
     global init_codes
     init_codes = _init_codes
 
-# Global Values
-_mutual = {} # mutual information, needed for the repair operator
-_scoring_method = None
-_score_db = {}
-
 def repair_code(code, nodes):
     """
     Following (though deviating a bit from) (Larrañaga et al., 1998) and
@@ -173,7 +155,7 @@ def repair_code(code, nodes):
         encoding of a repaired network (nx.DiGraph() object)
 
     """
-    network = df.decode(code,nodes)
+    network = dag.decode(code,nodes)
 
     # Ensure DAG
     sorted_mutual = sorted(_mutual.items(), key=lambda x:x[1])
@@ -189,8 +171,8 @@ def repair_code(code, nodes):
             if not nx.is_directed_acyclic_graph(network):
                 network.remove_edge(edge[1],edge[0])
             #'''
-    #code[:] = list(df.encode(network,nodes))
-    return list(df.encode(network,nodes))
+    #code[:] = list(dag.encode(network,nodes))
+    return list(dag.encode(network,nodes))
 
 def improve_code(code, nodes):
     """
@@ -213,13 +195,13 @@ def improve_code(code, nodes):
         encoding of an improved Bayesian Network
 
     """
-    network = df.decode(code,nodes)
+    network = dag.decode(code,nodes)
     model = BayesianNetwork()
     model.add_nodes_from(sorted(network.nodes()))
     model.add_edges_from(sorted(network.edges()))
     est = HillClimbSearch(_scoring_method.data)
     best_model = est.estimate(start_dag=model, scoring_method=_scoring_method)
-    new_code = list(df.encode(best_model,nodes))
+    new_code = list(dag.encode(best_model,nodes))
     #code[:] = new_code
     return new_code
 
@@ -253,8 +235,8 @@ def score_code(code):
         start = time.time()
         #repair_code(code) # repair first
         nodes = list(_scoring_method.state_names)
-        network = df.decode(code, nodes)
-        labeded_network = df.add_labels(network=network,nodes=nodes)
+        network = dag.decode(code, nodes)
+        labeded_network = dag.add_labels(network=network,nodes=nodes)
         model = BayesianNetwork()
         model.add_nodes_from(sorted(labeded_network.nodes()))
         model.add_edges_from(sorted(labeded_network.edges()))
@@ -262,14 +244,14 @@ def score_code(code):
         _score_db[code_string] = score
         end = time.time()
         '''
-        temp_print(
+        print(
             "PID "+"{:7.0f}".format(os.getpid())+
             ", Edges "+"{:3.0f}".format(len(list(labeded_network.edges())))+
             ", Time "+"{:7.3f}".format(end-start)+" : "
             +"{:10.10f}".format(score)
             #+str(score)
             +"\t\t\n"
-        )
+        ) #progress
         #'''
     return score
 
@@ -511,7 +493,7 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
         best_ind = tools.selBest(population, 1)[0]
         str_ind = ''.join(str(x) for x in best_ind)
         print("Best individual is %s, %s" % (str_ind, best_ind.fitness.values))
-        #best_network = df.decode(best_ind,list(scoring_method.state_names))
+        #best_network = dag.decode(best_ind,list(scoring_method.state_names))
         #pprint(list(best_network.edges()))
 
         # Gather all the fitnesses in one list and print the stats
@@ -532,7 +514,7 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
 
     best_ind = tools.selBest(population, 1)[0]
     print("Best individual is %s, %s" % (''.join(str(x) for x in best_ind), best_ind.fitness.values))
-    best_network = df.decode(best_ind,list(_scoring_method.state_names))
+    best_network = dag.decode(best_ind,list(_scoring_method.state_names))
 
     if improve:
         print("Improving best individual")
@@ -540,7 +522,7 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
         final_best_ind = creator.Individual(imp_best_ind)
         final_best_ind.fitness.values = [toolbox.evaluate(final_best_ind)]
         print("Improved best individual is %s, %s" % (''.join(str(x) for x in final_best_ind), final_best_ind.fitness.values))
-        best_network = df.decode(final_best_ind,list(_scoring_method.state_names))
+        best_network = dag.decode(final_best_ind,list(_scoring_method.state_names))
 
     #pprint(list(best_network.edges()))
     print(best_network)
