@@ -3,7 +3,7 @@
 @author: james_miraflor
 """
 
-import numpy as np, time, random, sys, tqdm
+import numpy as np, time, random, tqdm
 import networkx as nx, multiprocessing as mp
 
 import dag_functions as dag
@@ -11,7 +11,7 @@ import dag_functions as dag
 from deap import creator, tools, base
 from sklearn.metrics import mutual_info_score
 from pgmpy.models import BayesianNetwork
-from pgmpy.estimators import HillClimbSearch 
+from pgmpy.estimators import HillClimbSearch
 
 # CPU cores to use
 cores = mp.cpu_count()-2 # uses 5 cores
@@ -52,11 +52,13 @@ def random_codes(n):
     num_all = 2**(len(nodes)*(len(nodes)-1)) # number of all unique dags
     max_iter = 5*num_all # to avoid too long a loop, limit iterations
     iter, init_codes = 0, []
-    while len(init_codes)<n and len(init_codes)<num_all and iter<max_iter:
-        code = dag.random_code(nodes)
-        if code not in init_codes:
-            init_codes.append(code)
-            #print("Number of unique DAGS generated: %r" % len(init_codes)) #progress
+    with tqdm(total=n) as pbar:
+        while len(init_codes)<n and len(init_codes)<num_all and iter<max_iter:
+            code = dag.random_code(nodes)
+            if code not in init_codes:
+                init_codes.append(code)
+                pbar.update(1)
+                #print("Number of unique DAGS generated: %r" % len(init_codes)) #progress
     l = n if n<num_all else num_all
     return init_codes[0:l]
 
@@ -103,7 +105,7 @@ def random_codes_mp(n):
 
     Returns
     -------
-    code: a list of size n of random encodings of unique Bayesian Networks,
+    rand_codes: a list of size n of random encodings of unique Bayesian Networks,
         wherein each encoding is a list of numbers with elements from {0,1,2},
         representing a network (nx.DiGraph() object)
 
@@ -116,7 +118,10 @@ def random_codes_mp(n):
         initializer=init_random_codes_mp,
         initargs=(init_codes,)
     )
-    rand_codes = pool.map(random_code_mp, [nodes]*l)
+    rand_codes = tqdm.tqdm(
+        pool.imap(random_code_mp, [nodes]*l),
+        total=n, desc="Generating random codes"
+    )
     return rand_codes
 
 def init_random_codes_mp(_init_codes):
@@ -126,53 +131,6 @@ def init_random_codes_mp(_init_codes):
     """
     global init_codes
     init_codes = _init_codes
-
-def repair_code(code, nodes):
-    """
-    Following (though deviating a bit from) (Larrañaga et al., 1998) and
-    (Friedman, Murphy & Russel, 1998), we introduce the repair operator to
-    ensure, with regards the mutated or cross-overed code, the DAG structure.
-    This is done by sorting possible edges according to mutual information
-    scores computed from the data, and then reversing the said edge in the
-    decoded network if present. If the structure is still not DAG, then remove
-    the edge altogether. If still not DAG, move to the next edge in the mutual
-    information score list and repeat operations until the decoded network is
-    a DAG.
-
-    Encode the network and return.
-
-    Parameters
-    ----------
-    code: A list of numbers with elements from {0,1,2}, representing the
-        encoding of a network (nx.DiGraph() object)
-
-    nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
-        object with (passed to the decode function)
-
-    Returns
-    -------
-    code: A list of numbers with elements from {0,1,2}, representing the
-        encoding of a repaired network (nx.DiGraph() object)
-
-    """
-    network = dag.decode(code,nodes)
-
-    # Ensure DAG
-    sorted_mutual = sorted(_mutual.items(), key=lambda x:x[1])
-    for mi in sorted_mutual:
-        if nx.is_directed_acyclic_graph(network):
-            break
-        edge = mi[0].split("_")
-        if network.has_edge(edge[0],edge[1]):
-            network.remove_edge(edge[0],edge[1])
-            #'''
-            # Flip edge first. Check if cyclic. If cyclic, remove edge.
-            network.add_edge(edge[1],edge[0])
-            if not nx.is_directed_acyclic_graph(network):
-                network.remove_edge(edge[1],edge[0])
-            #'''
-    #code[:] = list(dag.encode(network,nodes))
-    return list(dag.encode(network,nodes))
 
 def improve_code(code, nodes):
     """
@@ -233,7 +191,6 @@ def score_code(code):
         score = _score_db[code_string]
     else:
         start = time.time()
-        #repair_code(code) # repair first
         nodes = list(_scoring_method.state_names)
         network = dag.decode(code, nodes)
         labeded_network = dag.add_labels(network=network,nodes=nodes)
@@ -315,7 +272,7 @@ def setup_toolbox(scoring_method):
 
     """
 
-    global _scoring_method
+    global _scoring_method, _mutual
     _scoring_method = scoring_method # Sets global variable _scoring_method
     fill_mutual(scoring_method.data) # sets global variable _mutual
 
@@ -328,7 +285,7 @@ def setup_toolbox(scoring_method):
         initializer=init_deap_pool,
         initargs=(_scoring_method, _score_db, _mutual)
     )
-    toolbox.register("map", pool.map)
+    toolbox.register("map", pool.imap)
 
     # Functions from DEAP
     toolbox.register("mate", tools.cxTwoPoint) # Crossover operator
@@ -337,7 +294,7 @@ def setup_toolbox(scoring_method):
     # Custom functions
     nodes = list(_scoring_method.state_names)
     toolbox.register("evaluate", score_code) # Objective function
-    toolbox.register("repair", repair_code, nodes=nodes) # Repair operator
+    toolbox.register("repair", dag.repair_code, nodes=nodes, mutual=_mutual) # Repair operator
     toolbox.register("improve", improve_code, nodes=nodes) # Hill climbing operator
 
     # Operator for selecting individuals for breeding the next
@@ -380,10 +337,14 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
     codes = random_codes_mp(pop_size)
 
     # Repair random codes if necessary
-    codes = toolbox.map(toolbox.repair, codes)
+    codes = tqdm.tqdm(
+        list(toolbox.map(toolbox.repair, codes)),
+        total=pop_size, desc="Repairing population if necessary"
+    )
 
-    print("Time: "+"{:7.3f}".format(time.time()-start))
+    #print("Time: "+"{:7.3f}".format(time.time()-start))
 
+    print()
     print("Initial population generated.")
 
     '''
@@ -394,14 +355,17 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
     '''
 
     # Evaluate the entire population
-    print("Evaluating initial population...")
-    fitnesses = list(toolbox.map(toolbox.evaluate, codes))
+    #print("Evaluating initial population...")
+    fitnesses = tqdm.tqdm(
+        list(toolbox.map(toolbox.evaluate, codes)),
+        total=pop_size, desc="Evaluating initial population"
+    )
     population = list(map(creator.Individual, codes))
     for ind, fit in zip(population, fitnesses):
         ind.fitness.values = [fit]
 
-    print("  Evaluated %i individuals" % len(population))
-    print("Time: "+"{:7.3f}".format(time.time()-start))
+    print("Evaluated %i individuals" % len(population))
+    #print("Time: "+"{:7.3f}".format(time.time()-start))
 
     # Extracting all the fitnesses of
     fits = [ind.fitness.values[0] for ind in population]
@@ -445,11 +409,11 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
         invalid_list = [list(ind) for ind in invalid]
 
         # Repair if necessary
-        n_invalid_list = toolbox.map(toolbox.repair, invalid_list)
+        n_invalid_list = list(toolbox.map(toolbox.repair, invalid_list))
 
         '''
         # Do local improvements via hill climbing
-        n_invalid_list = toolbox.map(toolbox.improve, n_invalid_list)
+        n_invalid_list = list(toolbox.map(toolbox.improve, n_invalid_list))
         print("Repaired children improved.")
         '''
 
@@ -461,7 +425,7 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
             ind_mapping[str_ind] = str_n_ind
 
         # Evaluate the individuals with an invalid fitness
-        fitnesses = toolbox.map(toolbox.evaluate, n_invalid_list)
+        fitnesses = list(toolbox.map(toolbox.evaluate, n_invalid_list))
         for ind, fit in zip(invalid, fitnesses):
             str_ind = ''.join(str(e) for e in ind)
             ind[:] = list(ind_mapping[str_ind])
@@ -479,8 +443,8 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
         # Clone n best from population as elite to be impoved through hill climbing
         n_ = 5
         elite = [list(ind) for ind in tools.selBest(population, n_)]
-        imp_elite = toolbox.map(toolbox.improve, elite)
-        fitness_elite = toolbox.map(toolbox.evaluate, imp_elite)
+        imp_elite = list(toolbox.map(toolbox.improve, elite))
+        fitness_elite = list(toolbox.map(toolbox.evaluate, imp_elite))
         final_elite = list(map(creator.Individual, imp_elite))
         for ind, fit in zip(final_elite, fitness_elite):
             ind.fitness.values = [fit]
@@ -489,7 +453,6 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
         '''
         # Trim population
         population = tools.selBest(population, pop_size)
-
         best_ind = tools.selBest(population, 1)[0]
         str_ind = ''.join(str(x) for x in best_ind)
         print("Best individual is %s, %s" % (str_ind, best_ind.fitness.values))
@@ -507,7 +470,7 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
             if all(value<1e-8 for value in delta.values()):
                 break
 
-        print("Time: "+"{:7.3f}".format(time.time()-start))
+        #print("Time: "+"{:7.3f}".format(time.time()-start))
         g += 1 # Next generation
 
     print("-- End of (successful) evolution --")
@@ -516,21 +479,32 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
     print("Best individual is %s, %s" % (''.join(str(x) for x in best_ind), best_ind.fitness.values))
     best_network = dag.decode(best_ind,list(_scoring_method.state_names))
 
-    if improve:
-        print("Improving best individual")
-        imp_best_ind = toolbox.improve(list(best_ind))
-        final_best_ind = creator.Individual(imp_best_ind)
-        final_best_ind.fitness.values = [toolbox.evaluate(final_best_ind)]
-        print("Improved best individual is %s, %s" % (''.join(str(x) for x in final_best_ind), final_best_ind.fitness.values))
-        best_network = dag.decode(final_best_ind,list(_scoring_method.state_names))
+    # Improve if improve parameter is on, and if code is not for a transition network
+    first_node = list(best_network.nodes())[0]
+
+    print(first_node)    
+    print(type(first_node))
+    print('_' not in first_node)
+    print(improve)
+
+    if type(first_node) is not tuple and '_' not in first_node:
+        if improve:
+            print("Improving best individual")
+            imp_best_ind = toolbox.improve(list(best_ind))
+            final_best_ind = creator.Individual(imp_best_ind)
+            final_best_ind.fitness.values = [toolbox.evaluate(final_best_ind)]
+            print("Improved best individual is %s, %s" % (''.join(str(x) for x in final_best_ind), final_best_ind.fitness.values))
+            best_network = dag.decode(final_best_ind,list(_scoring_method.state_names))
+    else:
+        best_network = nx.relabel_nodes(best_network, dag.retuple_map(best_network))
 
     #pprint(list(best_network.edges()))
     print(best_network)
 
-    print("Time: "+"{:7.3f}".format(time.time()-start))
+    #print("Time: "+"{:7.3f}".format(time.time()-start))
     return best_network
 
-def create(size, method):
+def EvolutionarySearch(size, method):
     creator.create("FitnessMax", base.Fitness, weights=(1.0,))
     creator.create("Individual", list, fitness=creator.FitnessMax)
     stats = setup_stats()

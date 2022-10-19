@@ -3,7 +3,8 @@
 @author: james_miraflor
 """
 
-import numpy as np, networkx as nx, random, math
+import numpy as np, networkx as nx
+import random, math, itertools
 
 '''
 
@@ -32,6 +33,17 @@ def add_labels(network, nodes):
     mapping = {v: k for v, k in enumerate(nodes)}
     new_network = nx.relabel_nodes(network,mapping)
     return new_network
+
+
+# NOTE: review detuple_map, retuple_map
+
+def detuple_map(obj):
+    return {(var[0],var[1]):var[0]+'_'+str(var[1]) for var in list(obj)}
+
+def retuple_map(obj):
+    return {var:(var.split('_')[0],int(var.split('_')[1])) for var in list(obj)}
+
+
 
 def adjacency_matrix(network, nodes=None):
     """
@@ -119,6 +131,59 @@ def random_dag(nodes, edge_prob=None, with_weights=False, mu=0, sigma=1):
             if with_weights:
                 random_normal_weights(dag, mu, sigma)
             return dag
+
+def random_2dag(nodes, edge_prob=None, with_weights=False, mu=0, sigma=1):
+    """
+    Generates a random dynamic acyclic graph representing a "transition network"
+    in a dynamic probabilistic network (following [Friedman, Murphy & Russel,
+    1998]). The nodes are cloned and converted into tuples as follows:
+
+        ['X1','X2','X3',...] becomes [('X1',0),('X2',0),('X3',0),
+        ...,('X1',1),('X2',1),('X3',1)].
+
+    For the second set, ('Xi',1), a random directed graph was generated using
+    the random_dag() function above. All possible edges from ('Xi',0) to
+    ('Xi',1) are considered and added to the network with probability edge_prob.
+    This will ensure that past nodes does not have parents (the initial
+    networks will represent this).
+
+    Parameters
+    ----------
+    nodes: list of nodes for the DAGs
+        A list of the node names that the generated DAGs should have. These
+        nodes are cloned and converted into tuples.
+
+    edge_prob: probability of any edge existing (optional)
+        If not set, will draw a random number from 0 to 1.
+
+    Returns
+    -------
+    dag: A random acyclic nx.DiGraph object
+
+    """
+    # Set parameters
+    if edge_prob == None:
+        edge_prob = random.random() # Probability of edge creation
+    # Creates tuple (Var,0), (Var,1) for nodes to indicate two time periods
+    nodes0, nodes1 = [], []
+    for node in nodes:
+        nodes0.append((node,0))
+        nodes1.append((node,1))
+    # Creates an initial
+    dag0 = nx.DiGraph()
+    dag0.add_nodes_from(nodes0)
+    dag1 = random_dag(nodes=nodes1, edge_prob=edge_prob)
+    #dag1 = nx.DiGraph()
+    #dag1.add_nodes_from(nodes1)
+    dag_new = nx.compose(dag0,dag1)
+    # Generate all possible combinations of (Var,0)->(Var,1), but add
+    # to dag only with probability edge_prob
+    for element in itertools.product(nodes0,nodes1):
+        if random.random()<edge_prob:
+            dag_new.add_edge(element[0],element[1])
+    if with_weights:
+        random_normal_weights(dag_new, mu, sigma)            
+    return dag_new
 
 def random_normal_weights(network, mu=0, sigma=1):
     """
@@ -258,13 +323,17 @@ def decode(code, nodes):
 
 def random_code(nodes):
     """
-    Generates a random code for an encoded DAG with parameter nodes as nodes
-    of the DAG.
+    Generates a random code for an dag.encoded DAG with parameter nodes as nodes
+    of the DAG. Depending on the nature of the parameter nodes, either a simple
+    random DAG is generated, if nodes is just a list of strings, or a random
+    DAG representing a "transition network" in a dynamic probabilistic network
+    (following [Friedman, Murphy & Russel, 1998], see random_2dag function),
+    if nodes is a list of tuples.
 
     Parameters
     ----------
     nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
-        object with (passed to the encode function)
+        object with (passed to the dag.encode function)
 
     Returns
     -------
@@ -272,4 +341,88 @@ def random_code(nodes):
         encoding of the generated network (nx.DiGraph() object)
 
     """
-    return encode(random_dag(nodes=nodes),nodes)
+    if type(nodes[0]) is tuple:
+        return encode(random_2dag(nodes=nodes),nodes)
+    else:
+        return encode(random_dag(nodes=nodes),nodes)
+
+def repair_code(code, nodes, mutual):
+    """
+   Following (though deviating a bit from) (Larrañaga et al., 1998) and
+    (Friedman, Murphy & Russel, 1998), we introduce the repair operator to
+    ensure two things with regards the mutated or cross-overed code:
+
+        1) Ensure the DAG structure. This is done by sorting possible edges
+        according to mutual information scores computed from the data, and then
+        reversing the said edge in the dag.decoded network if present. If the
+        structure is still not DAG, then remove the edge altogether. If still
+        not DAG, move to the next edge in the mutual information score list
+        and repeat operations until the dag.decoded network is a DAG.
+
+        2) Before doing 1), check if the code is for a transition network.
+        If it is, ensure first that "past" nodes do not have parents, which
+        means that there can be no edges from "present" to past" or "past"
+        to "past".
+
+    Encode the network and return.
+
+    Parameters
+    ----------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of a network (nx.DiGraph() object)
+
+    nodes: list of nodes to label the nodes of the constructed nx.DiGraph()
+        object with (passed to the decode function). If the node name
+        contains an underscore ("_"), then it is assumed that what follows
+        after the underscore is an integer denoting time; the network
+        is assumed to be a transition network, accordingly
+
+    mutual: a dictionary of mutual information values for each code,
+        generated separately
+
+    Returns
+    -------
+    code: A list of numbers with elements from {0,1,2}, representing the
+        encoding of a repaired network (nx.DiGraph() object)
+
+    """
+    network = decode(code,nodes)
+
+    # Check if network is a transition network
+    if '_' in nodes[0]:
+        # Repair all edges from present to past, past to past
+        edges = list(network.edges())
+        for edge in edges:
+            # Retuple each edge
+            t_edge = [(node.split('_')[0],int(node.split('_')[1])) for node in edge]
+            '''
+            if t_edge[0][1]>t_edge[1][1] or (t_edge[0][1]==0 and t_edge[1][1]==0):
+                network.remove_edge(edge[0],edge[1])
+            '''
+            # If past to past, remove edge
+            if t_edge[0][1]==0 and t_edge[1][1]==0:
+                network.remove_edge(edge[0],edge[1])
+            # If present to past, try flipping first
+            elif t_edge[0][1]>t_edge[1][1]:
+                network.remove_edge(edge[0],edge[1])
+                network.add_edge(edge[1],edge[0])
+                #  Check if cyclic. If cyclic, remove edge.
+                #if not nx.is_directed_acyclic_graph(network):
+                #    network.remove_edge(edge[1],edge[0])
+
+    # Ensure DAG
+    sorted_mutual = sorted(mutual.items(), key=lambda x:x[1])
+    for mi in sorted_mutual:
+        if nx.is_directed_acyclic_graph(network):
+            break
+        edge = mi[0].split("_")
+        if network.has_edge(edge[0],edge[1]):
+            network.remove_edge(edge[0],edge[1])
+            #'''
+            # Flip edge first. Check if cyclic. If cyclic, remove edge.
+            network.add_edge(edge[1],edge[0])
+            if not nx.is_directed_acyclic_graph(network):
+                network.remove_edge(edge[1],edge[0])
+            #'''
+    #code[:] = list(dag.encode(network,nodes))
+    return list(encode(network,nodes))

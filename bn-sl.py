@@ -3,16 +3,16 @@
 @author: james_miraflor
 """
 
+import random, time
 import pandas as pd
-import evolutionary_search as es
 import dag_functions as dag
 import bn_functions as bf
-import time
 
-from pgmpy.sampling import BayesianModelSampling
-from pgmpy.estimators import BDeuScore, K2Score, BicScore
-from pgmpy.estimators import TreeSearch, HillClimbSearch, MmhcEstimator 
+
 from pgmpy.factors.discrete import State
+from pgmpy.sampling import BayesianModelSampling
+from pgmpy.estimators import BDeuScore
+from evolutionary_search import EvolutionarySearch
 
 def main():
 
@@ -25,8 +25,8 @@ def main():
     #load_data("econ_.csv")
     #load_data("data_bn.csv")
 
-    #load_data = input("Load data? Y/N: ")
-    load_data = "N"
+    load_data = input("Load data? Y/N: ")
+    #load_data = "N"
 
     if load_data == "Y":
         #samples = pd.read_csv("econ_simple.csv") ###
@@ -38,8 +38,8 @@ def main():
         samples = pd.read_csv(path+"\\cph_small.csv")
 
     else:
-        #var_num = int(input("How many variables?: "))
-        var_num = 5
+        var_num = int(input("How many variables?: "))
+        #var_num = 7
 
         nodes = []
         for i in range(0,var_num):
@@ -50,15 +50,16 @@ def main():
         #nodes_dynamic = list(itertools.product(nodes, periods))
 
         prob = 0.5
+        sig = 3
         print("Network")
-        g1 = dag.random_dag(nodes=nodes, edge_prob=prob, with_weights=True, sigma=2)
+        g1 = dag.random_dag(nodes=nodes, edge_prob=prob, with_weights=True, sigma=sig)
         g1_model = bf.create_BayesianNetwork(g1)
         bf.report_BayesianNetwork(g1_model)
 
         # Sampling
 
-        #size = int(input("How many samples?: "))
-        size = 1000
+        size = int(input("How many samples?: "))
+        #size = 10000
 
         inference = BayesianModelSampling(g1_model)
         #samples = inference.forward_sample(size=size)
@@ -91,7 +92,7 @@ def main():
     model_type = "HC"
     #'''
 
-    #'''
+    '''
     # ---------- Chow-Liu Trees -----------------------------------------
     print("Learning the network through Chow-Liu Algorithm")
     start_cl = time.time()
@@ -106,13 +107,13 @@ def main():
     model_type = "CL"
     #'''
 
-    '''
+    #'''
     # ---------- Genetic Algorithm ---------------------------------------
     print("Learning the network through Genetic Algorithm")
     size = int(input("Population?: "))
-    #size = 5000
+    #size = 10000
     start_ga = time.time()
-    learned = es.create(size, method)
+    learned = EvolutionarySearch(size, method)
     BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='BDeu', equivalent_sample_size=ESS)
     #BN = bf.create_BayesianNetwork(learned, data=samples, prior_type='K2')
     end_ga = time.time()
@@ -138,7 +139,7 @@ def main():
         bf.report_BayesianNetwork(g1_model, print_cpds=False, viz_model=False)
         print("Learned Model ("+model_type+")")
         bf.report_BayesianNetwork(BN, print_cpds=False, viz_model=False)
-        bf.compare_BayesianModels(BN, g1_model, scoring_method=method)
+        bf.compare_BayesianNetworks(BN, g1_model, scoring_method=method)
 
     # Repeated Sampling
     intervals = 20
@@ -168,7 +169,7 @@ def main():
             #new_samples = new_samples.append(new_sample, ignore_index = True)
 
         new_samples.to_csv("central_luzon_samples.csv")
-    
+
     input("Finished")
 
     '''
@@ -182,5 +183,5 @@ def main():
 #
 
 if __name__ == "__main__":
-    #random.seed(10311985)
+    random.seed(10311985)
     main()
