@@ -28,7 +28,8 @@ def main():
 
     # data = pd.read_csv(filename)
 
-    var_num = int(input("How many variables?: "))
+    #var_num = int(input("How many variables?: "))
+    var_num = 5
     nodes = []
     for i in range(0,var_num):
         nodes.append("X"+str(i))
@@ -52,7 +53,8 @@ def main():
     bf.report_BayesianNetwork(g2_model)
 
     print("Dynamic Bayesian Network")
-    T = int(input("How many time periods to unroll?: "))
+    #T = int(input("How many time periods to unroll?: "))
+    T = 5
     g3_model = dbf.unroll_BayesianNetwork(g1_model,g2_model,T)
     bf.report_BayesianNetwork(g3_model)
 
@@ -60,7 +62,8 @@ def main():
     Sampling
     '''
 
-    size = int(input("How many samples per time period?: "))
+    #size = int(input("How many samples per time period?: "))
+    size = 1000
 
     g3_model_2 = dbf.detuple_BayesianNetwork(g3_model)
     #inference = BayesianModelSampling(g3_model)
@@ -71,15 +74,9 @@ def main():
     #samples = inference.likelihood_weighted_sample(size=size)
     samples = inference.rejection_sample(size=size, show_progress=False)
     samples = samples.reindex(columns=g3_model_2.nodes())
-    print(samples)
-    #input()
     data = dbf.samples_to_data(samples)
-
     static_data =  data.copy().drop(columns=['time','obs'])
-    print(data)
-    #input()
     dynamic_data = dbf.unroll_data(data,2)
-    df_wide = pd.pivot(data, index='obs', columns='time')
 
     print("Data generated from Dynamic Bayesian Network")
 
@@ -115,6 +112,8 @@ def main():
     print("Creating transition network")
     print(dynamic_data.head())
     d_data = dynamic_data.copy().rename(columns=dag.detuple_map(dynamic_data))
+    print(d_data)
+    
     transition_method = BDeuScore(d_data,equivalent_sample_size=ESS)
     #transition_method = BicScore(d_data)
     #transition_method = K2Score(d_data)

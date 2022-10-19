@@ -3,6 +3,7 @@
 @author: james_miraflor
 """
 
+from symbol import varargslist
 import numpy as np, networkx as nx, pandas as pd
 import matplotlib.pyplot as plt
 import lxml.etree as et
@@ -172,8 +173,9 @@ def samples_to_data(samples):
         if data is None:
             data = slice.copy()
         else:
-            pd.concat([data, slice], ignore_index=True)
-            #data = data.append(slice, ignore_index=True)
+            #pd.concat([data, slice], ignore_index=True, sort=True)
+            data = data.append(slice, ignore_index=True)
+
     return data
 
 def unroll_data(dynamic_data, T):
@@ -200,10 +202,13 @@ def unroll_data(dynamic_data, T):
     """
     # Sort data by 'time', then by 'obs'
     dynamic_data = dynamic_data.sort_values(by=['time', 'obs'])
+
     # Get number of observations
     obs = dynamic_data['obs'].max()+1
+
     # Get a list of variables (by excluding for two columns - 'time' and 'obs')
     cols = list(dynamic_data.columns.values)[2:]
+
     # "Widening" process: For each t, copy entire data to another set of
     # columns, but shifted by obs*t rows. The last obs rows are then deleted.
     # Repeat from 0 to T.
@@ -215,7 +220,10 @@ def unroll_data(dynamic_data, T):
                 dynamic_data[(col,t)] = dynamic_data[col]
         if t>0:
             dynamic_data.drop(dynamic_data.tail(obs).index,inplace=True)
+    
     # The original columns are deleted (non-tuples)
     dynamic_data.drop(cols, axis=1, inplace=True)
+    dynamic_data.drop(['time', 'obs'], axis=1, inplace=True)
+    
     return dynamic_data
 

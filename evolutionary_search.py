@@ -12,6 +12,7 @@ from deap import creator, tools, base
 from sklearn.metrics import mutual_info_score
 from pgmpy.models import BayesianNetwork
 from pgmpy.estimators import HillClimbSearch
+from pprint import pprint
 
 # CPU cores to use
 cores = mp.cpu_count()-2 # uses 5 cores
@@ -481,12 +482,6 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
 
     # Improve if improve parameter is on, and if code is not for a transition network
     first_node = list(best_network.nodes())[0]
-
-    print(first_node)    
-    print(type(first_node))
-    print('_' not in first_node)
-    print(improve)
-
     if type(first_node) is not tuple and '_' not in first_node:
         if improve:
             print("Improving best individual")
@@ -498,8 +493,8 @@ def ga_for_dbn(toolbox, stats, pop_size=10000, max_iter=1000, improve=False):
     else:
         best_network = nx.relabel_nodes(best_network, dag.retuple_map(best_network))
 
-    #pprint(list(best_network.edges()))
-    print(best_network)
+    pprint(list(best_network.edges()))
+    #print(best_network)
 
     #print("Time: "+"{:7.3f}".format(time.time()-start))
     return best_network

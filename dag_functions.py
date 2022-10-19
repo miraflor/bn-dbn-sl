@@ -38,10 +38,34 @@ def add_labels(network, nodes):
 # NOTE: review detuple_map, retuple_map
 
 def detuple_map(obj):
+    """
+    Description
+
+    Parameters
+    ----------
+    obj: A dictionary
+
+    Returns
+    -------
+    new_obj: A new dictionary
+
+    """    
     return {(var[0],var[1]):var[0]+'_'+str(var[1]) for var in list(obj)}
 
 def retuple_map(obj):
-    return {var:(var.split('_')[0],int(var.split('_')[1])) for var in list(obj)}
+    """
+    Description
+
+    Parameters
+    ----------
+    obj: A dictionary
+
+    Returns
+    -------
+    new_obj: A new dictionary
+
+    """     
+    return {var:(var.split('_')[0], int(var.split('_')[1])) for var in list(obj)}
 
 
 
