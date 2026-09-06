@@ -1,6 +1,6 @@
 ﻿# BN-DBN Structure Learning
 
-Evolutionary structure learning for Bayesian networks and dynamic Bayesian networks.
+This is an unfinished experiment for evolutionary structure learning for Bayesian networks and dynamic Bayesian networks.
 
 This repository contains code I developed from 2018 to 2022 while working on Bayesian-network structure learning and its extension to dynamic Bayesian networks. The project began as a small experimental implementation for my graduate thesis and gradually grew into a more general collection of routines for graph representation, evolutionary search, temporal constraints, simulation, and model comparison.
 
